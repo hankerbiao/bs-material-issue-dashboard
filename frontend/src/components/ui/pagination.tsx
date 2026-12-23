@@ -128,7 +128,7 @@ export function Pagination({
       <div className="ui-pgn__info">
         {sizes && (
           <label className="ui-pgn__size">
-            <span className="ui-pgn__size-label">Rows per page</span>
+            <span className="ui-pgn__size-label">每页</span>
             <span className="ui-pgn__select">
               <select
                 id={`${uid}-size`}
@@ -155,15 +155,15 @@ export function Pagination({
         <span className="ui-pgn__range" aria-live="polite" aria-atomic="true">
           {rows != null ? (
             rows === 0 ? (
-              "0 of 0"
+              "0 / 0"
             ) : (
               <>
-                {fmt.format(first)}–{fmt.format(last)} <span className="ui-pgn__of">of</span> {fmt.format(rows)}
+                {fmt.format(first)}–{fmt.format(last)} <span className="ui-pgn__of">/ 共</span> {fmt.format(rows)}
               </>
             )
           ) : (
             <>
-              Page {fmt.format(page)} <span className="ui-pgn__of">of</span> {fmt.format(count)}
+              第 {fmt.format(page)} <span className="ui-pgn__of">/</span> {fmt.format(count)} 页
             </>
           )}
         </span>

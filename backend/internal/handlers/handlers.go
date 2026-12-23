@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xuri/excelize/v2"
@@ -16,8 +18,75 @@ import (
 	"bs-issue-portal/internal/models"
 )
 
+const DefaultOXM = "畅快算"
+
+var MaterialCategories = []string{
+	"DRAM",
+	"CPU",
+	"SSD",
+	"HDD",
+	"HBA",
+	"GPU",
+	"NIC",
+	"DPU",
+	"L6-连接器",
+	"L6-Cable",
+	"L6-PCB",
+	"L6-背板",
+	"L6-CPLD",
+	"L6-BMC",
+	"L6-Power Stage",
+	"L6-Vcore Controller",
+	"L6-阻容感",
+	"L6-机箱",
+	"L6-机柜",
+	"L6-Inner Manifold",
+	"L6-冷板",
+	"L6-快接头",
+	"L6-浮动模块",
+	"L6-散热器",
+	"L6-Busbar",
+	"L6-电源模块",
+	"L6-FPGA",
+	"L6-PCIe Switch",
+	"L6-PCIe Retimer",
+	"L6-Ethernet",
+	"L6-Retimer",
+	"L6-风扇",
+	"L6-Power shelf",
+	"L6-PSU",
+}
+
+var DefectTypes = []string{
+	"外观不良",
+	"组装或结构不良",
+	"尺寸不良",
+	"功能不良",
+	"混错料",
+	"包装不良",
+	"标签或条码不良",
+	"D/C超期",
+	"材料资讯异常",
+	"禁用物料",
+}
+
+var (
+	validCategorySet = sliceToSet(MaterialCategories)
+	validDefectSet   = sliceToSet(DefectTypes)
+	dateCodePattern  = regexp.MustCompile(`^\d{2}(0[1-9]|1[0-2])$`)
+)
+
+func sliceToSet(items []string) map[string]bool {
+	m := make(map[string]bool, len(items))
+	for _, item := range items {
+		m[item] = true
+	}
+	return m
+}
+
 type Handler struct {
-	DB *sql.DB
+	DB     *sql.DB
+	pushMu sync.Mutex
 }
 
 func New(db *sql.DB) *Handler {
@@ -46,7 +115,6 @@ func (h *Handler) RequireAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "登录凭证无效或已过期")
 			return
 		}
-		// Ensure user still exists and is active
 		var active int
 		var role, displayName string
 		err = h.DB.QueryRow(`SELECT active, role, display_name FROM users WHERE id = ?`, claims.UserID).Scan(&active, &role, &displayName)
@@ -166,7 +234,7 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "密码加密失败")
 		return
 	}
-	now := time.Now().Format("2006-01-02 15:04:05")
+	now := time.Now().UTC().Format("2006-01-02 15:04:05")
 	if _, err := h.DB.Exec(`UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`, newHash, now, claims.UserID); err != nil {
 		writeError(w, http.StatusInternalServerError, "修改密码失败")
 		return
@@ -247,7 +315,7 @@ func (h *Handler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "密码加密失败")
 		return
 	}
-	now := time.Now().Format("2006-01-02 15:04:05")
+	now := time.Now().UTC().Format("2006-01-02 15:04:05")
 	res, err := h.DB.Exec(
 		`INSERT INTO users (username, display_name, password_hash, role, department, active, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -303,7 +371,7 @@ func (h *Handler) UpdateUser(w http.ResponseWriter, r *http.Request) {
 	if req.Active {
 		activeInt = 1
 	}
-	now := time.Now().Format("2006-01-02 15:04:05")
+	now := time.Now().UTC().Format("2006-01-02 15:04:05")
 	res, err := h.DB.Exec(
 		`UPDATE users SET display_name = ?, role = ?, department = ?, active = ?, updated_at = ? WHERE id = ?`,
 		strings.TrimSpace(req.DisplayName), req.Role, strings.TrimSpace(req.Department), activeInt, now, id,
@@ -341,7 +409,7 @@ func (h *Handler) ResetUserPassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "密码加密失败")
 		return
 	}
-	now := time.Now().Format("2006-01-02 15:04:05")
+	now := time.Now().UTC().Format("2006-01-02 15:04:05")
 	res, err := h.DB.Exec(`UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`, hash, now, id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "重置密码失败")
@@ -381,69 +449,183 @@ func (h *Handler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"message": "用户已删除"})
 }
 
-// ---------- Issues ----------
+// ---------- Inspections (16 standard IQC fields) ----------
 
-func (h *Handler) NextIssueNo(w http.ResponseWriter, r *http.Request) {
-	dateStr := strings.TrimSpace(r.URL.Query().Get("date"))
-	compact := ""
-	if dateStr != "" {
-		compact = strings.ReplaceAll(dateStr, "-", "")
-	}
-	if len(compact) != 8 {
-		compact = time.Now().Format("20060102")
-	}
-	prefix := "BDMI" + compact
-	var maxNo sql.NullString
-	_ = h.DB.QueryRow(`SELECT MAX(issue_no) FROM issues WHERE issue_no LIKE ?`, prefix+"%").Scan(&maxNo)
+const inspectionSelectCols = `
+	id, oxm, inspection_location, inspection_date, material_category,
+	material_supplier, mpn, lot_no, date_code, incoming_qty, sample_qty,
+	arrival_date, inspection_result, defect_type, escalate_mrb,
+	mrb_start_time, mrb_end_time,
+	created_by, created_by_name, created_at, updated_at`
 
-	seq := 1
-	if maxNo.Valid && len(maxNo.String) >= len(prefix)+3 {
-		tail := maxNo.String[len(prefix):]
-		if n, err := strconv.Atoi(tail); err == nil && n >= 1 {
-			seq = n + 1
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]string{
-		"issue_no": fmt.Sprintf("%s%03d", prefix, seq),
-	})
+func scanInspection(row interface{ Scan(dest ...any) error }) (models.Inspection, error) {
+	var it models.Inspection
+	err := row.Scan(
+		&it.ID, &it.OXM, &it.InspectionLocation, &it.InspectionDate, &it.MaterialCategory,
+		&it.MaterialSupplier, &it.MPN, &it.LotNo, &it.DateCode, &it.IncomingQty, &it.SampleQty,
+		&it.ArrivalDate, &it.InspectionResult, &it.DefectType, &it.EscalateMRB,
+		&it.MRBStartTime, &it.MRBEndTime,
+		&it.CreatedBy, &it.CreatedByName, &it.CreatedAt, &it.UpdatedAt,
+	)
+	return it, err
 }
 
-func (h *Handler) buildIssueFilter(r *http.Request) (string, []any) {
+func validateYMD(val string) bool {
+	if len(val) != 10 {
+		return false
+	}
+	t, err := time.Parse("2006-01-02", val)
+	return err == nil && t.Format("2006-01-02") == val
+}
+
+func validateMRBTimestamp(val string) (time.Time, bool) {
+	if len(val) != 16 {
+		return time.Time{}, false
+	}
+	t, err := time.Parse("2006-01-02-15:04", val)
+	return t, err == nil && t.Format("2006-01-02-15:04") == val
+}
+
+func validateInspection(it *models.Inspection) string {
+	it.OXM = strings.TrimSpace(it.OXM)
+	if it.OXM == "" {
+		it.OXM = DefaultOXM
+	}
+	it.InspectionLocation = strings.TrimSpace(it.InspectionLocation)
+	it.InspectionDate = strings.TrimSpace(it.InspectionDate)
+	it.MaterialCategory = strings.TrimSpace(it.MaterialCategory)
+	it.MaterialSupplier = strings.TrimSpace(it.MaterialSupplier)
+	it.MPN = strings.TrimSpace(it.MPN)
+	it.LotNo = strings.TrimSpace(it.LotNo)
+	it.DateCode = strings.TrimSpace(it.DateCode)
+	it.ArrivalDate = strings.TrimSpace(it.ArrivalDate)
+	it.InspectionResult = strings.TrimSpace(it.InspectionResult)
+	it.DefectType = strings.TrimSpace(it.DefectType)
+	it.EscalateMRB = strings.ToUpper(strings.TrimSpace(it.EscalateMRB))
+	it.MRBStartTime = strings.TrimSpace(it.MRBStartTime)
+	it.MRBEndTime = strings.TrimSpace(it.MRBEndTime)
+
+	if it.InspectionLocation == "" {
+		return "必填字段「检验地点」不能为空"
+	}
+	if !validateYMD(it.InspectionDate) {
+		return "「检验时间」必须按 YYYY-MM-DD 格式填写"
+	}
+	if it.MaterialCategory == "" {
+		return "必填字段「物料类别」不能为空"
+	}
+	if !validCategorySet[it.MaterialCategory] {
+		return fmt.Sprintf("「物料类别」不在标准枚举范围内（SATA SSD 和 NVME 请统一选择 SSD）：%s", it.MaterialCategory)
+	}
+	if it.MaterialSupplier == "" {
+		return "必填字段「物料供应商」不能为空"
+	}
+	if it.MPN == "" {
+		return "必填字段「原厂料号MPN」不能为空"
+	}
+	if it.DateCode != "" && !dateCodePattern.MatchString(it.DateCode) {
+		return "「物料D/C」格式必须为 YYMM（4 位数字，月份 01~12），没有请留空"
+	}
+	if it.IncomingQty <= 0 {
+		return "「来料数量」必须为大于 0 的整数"
+	}
+	if it.SampleQty <= 0 {
+		return "「抽样数量」必须为大于 0 的整数"
+	}
+	if it.SampleQty > it.IncomingQty {
+		return "「抽样数量」不能大于「来料数量」"
+	}
+	if !validateYMD(it.ArrivalDate) {
+		return "「到货时间」必须按 YYYY-MM-DD 格式填写"
+	}
+
+	if strings.EqualFold(it.InspectionResult, "Pass") {
+		it.InspectionResult = "Pass"
+	} else if strings.EqualFold(it.InspectionResult, "Fail") {
+		it.InspectionResult = "Fail"
+	} else {
+		return "「检验结果」只能选择 Pass 或 Fail"
+	}
+
+	if it.InspectionResult == "Pass" {
+		if it.EscalateMRB == "Y" {
+			return "检验结果为 Pass 时不可升级 MRB"
+		}
+		it.DefectType = ""
+		it.EscalateMRB = "N"
+		it.MRBStartTime = ""
+		it.MRBEndTime = ""
+		return ""
+	}
+
+	// InspectionResult == "Fail"
+	if it.DefectType == "" {
+		return "检验结果为 Fail 时，必须选择「缺陷类型」"
+	}
+	if !validDefectSet[it.DefectType] {
+		return fmt.Sprintf("「缺陷类型」不在标准枚举范围内：%s", it.DefectType)
+	}
+	if it.EscalateMRB == "" {
+		it.EscalateMRB = "N"
+	}
+	if it.EscalateMRB != "Y" && it.EscalateMRB != "N" {
+		return "「升级MRB（Y/N）」只能填写 Y 或 N"
+	}
+
+	if it.EscalateMRB == "N" {
+		it.MRBStartTime = ""
+		it.MRBEndTime = ""
+		return ""
+	}
+
+	// EscalateMRB == "Y"
+	startTime, ok := validateMRBTimestamp(it.MRBStartTime)
+	if !ok {
+		return "升级 MRB 时，「MRB开始时间」必填且格式必须为 YYYY-MM-DD-HH:MM"
+	}
+	if it.MRBEndTime != "" {
+		endTime, ok := validateMRBTimestamp(it.MRBEndTime)
+		if !ok {
+			return "「MRB结束时间」格式必须为 YYYY-MM-DD-HH:MM"
+		}
+		if endTime.Before(startTime) {
+			return "「MRB结束时间」不能早于「MRB开始时间」"
+		}
+	}
+	return ""
+}
+
+func (h *Handler) buildInspectionFilter(r *http.Request) (string, []any) {
 	var conds []string
 	var args []any
 
 	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
 		like := "%" + q + "%"
-		conds = append(conds, `(issue_no LIKE ? OR title LIKE ? OR component_name LIKE ? OR component_supplier LIKE ? OR component_pn LIKE ? OR defect_symptom LIKE ? OR project_name LIKE ? OR server_vendor LIKE ?)`)
+		conds = append(conds, `(oxm LIKE ? OR inspection_location LIKE ? OR material_category LIKE ? OR material_supplier LIKE ? OR mpn LIKE ? OR lot_no LIKE ? OR date_code LIKE ? OR defect_type LIKE ?)`)
 		args = append(args, like, like, like, like, like, like, like, like)
 	}
-	if v := strings.TrimSpace(r.URL.Query().Get("source")); v != "" && v != "all" {
-		conds = append(conds, `source = ?`)
+	if v := strings.TrimSpace(r.URL.Query().Get("material_category")); v != "" && v != "all" {
+		conds = append(conds, `material_category = ?`)
 		args = append(args, v)
 	}
-	if v := strings.TrimSpace(r.URL.Query().Get("severity")); v != "" && v != "all" {
-		conds = append(conds, `severity = ?`)
+	if v := strings.TrimSpace(r.URL.Query().Get("inspection_result")); v != "" && v != "all" {
+		conds = append(conds, `inspection_result = ?`)
 		args = append(args, v)
 	}
-	if v := strings.TrimSpace(r.URL.Query().Get("impact_delivery")); v != "" && v != "all" {
-		conds = append(conds, `impact_delivery = ?`)
+	if v := strings.TrimSpace(r.URL.Query().Get("defect_type")); v != "" && v != "all" {
+		conds = append(conds, `defect_type = ?`)
 		args = append(args, v)
 	}
-	if v := strings.TrimSpace(r.URL.Query().Get("status")); v != "" && v != "all" {
-		conds = append(conds, `status = ?`)
+	if v := strings.TrimSpace(r.URL.Query().Get("escalate_mrb")); v != "" && v != "all" {
+		conds = append(conds, `escalate_mrb = ?`)
 		args = append(args, v)
-	}
-	if v := strings.TrimSpace(r.URL.Query().Get("push_status")); v != "" && v != "all" {
-		if c := pushStatusSQLCondition(v); c != "" {
-			conds = append(conds, c)
-		}
 	}
 	if v := strings.TrimSpace(r.URL.Query().Get("date_from")); v != "" {
-		conds = append(conds, `occurred_date >= ?`)
+		conds = append(conds, `inspection_date >= ?`)
 		args = append(args, v)
 	}
 	if v := strings.TrimSpace(r.URL.Query().Get("date_to")); v != "" {
-		conds = append(conds, `occurred_date <= ?`)
+		conds = append(conds, `inspection_date <= ?`)
 		args = append(args, v)
 	}
 
@@ -453,36 +635,11 @@ func (h *Handler) buildIssueFilter(r *http.Request) (string, []any) {
 	return " WHERE " + strings.Join(conds, " AND "), args
 }
 
-func scanIssue(row interface{ Scan(dest ...any) error }) (models.Issue, error) {
-	var it models.Issue
-	err := row.Scan(
-		&it.ID, &it.IssueNo, &it.Title, &it.OccurredDate, &it.Source,
-		&it.ComponentName, &it.ComponentSupplier, &it.ComponentPN, &it.DefectSymptom,
-		&it.ComponentDefectRate, &it.ComponentBatch, &it.Severity, &it.OriginalMPN,
-		&it.ServerVendor, &it.ProjectName, &it.WorkOrderNo, &it.SystemDefectRate,
-		&it.PackageName, &it.ServerSN, &it.FaultCode, &it.RootCause,
-		&it.ShortTermAction, &it.LongTermAction, &it.Responsibility, &it.Report8D,
-		&it.DueDate, &it.ImpactDelivery, &it.Status,
-		&it.CreatedBy, &it.CreatedByName, &it.CreatedAt, &it.UpdatedAt,
-	)
-	return it, err
-}
-
-const issueSelectCols = `
-	id, issue_no, title, occurred_date, source,
-	component_name, component_supplier, component_pn, defect_symptom,
-	component_defect_rate, component_batch, severity, original_mpn,
-	server_vendor, project_name, work_order_no, system_defect_rate,
-	package_name, server_sn, fault_code, root_cause,
-	short_term_action, long_term_action, responsibility, report_8d,
-	due_date, impact_delivery, status,
-	created_by, created_by_name, created_at, updated_at`
-
-func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
-	where, args := h.buildIssueFilter(r)
+func (h *Handler) ListInspections(w http.ResponseWriter, r *http.Request) {
+	where, args := h.buildInspectionFilter(r)
 
 	var total int
-	if err := h.DB.QueryRow(`SELECT COUNT(*) FROM issues`+where, args...).Scan(&total); err != nil {
+	if err := h.DB.QueryRow(`SELECT COUNT(*) FROM inspections`+where, args...).Scan(&total); err != nil {
 		writeError(w, http.StatusInternalServerError, "查询总数失败")
 		return
 	}
@@ -497,25 +654,24 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	offset := (page - 1) * pageSize
 
-	query := `SELECT ` + issueSelectCols + ` FROM issues` + where + ` ORDER BY id DESC LIMIT ? OFFSET ?`
+	query := `SELECT ` + inspectionSelectCols + ` FROM inspections` + where + ` ORDER BY id DESC LIMIT ? OFFSET ?`
 	queryArgs := append(append([]any{}, args...), pageSize, offset)
 
 	rows, err := h.DB.Query(query, queryArgs...)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "查询问题单列表失败")
+		writeError(w, http.StatusInternalServerError, "查询检验记录列表失败")
 		return
 	}
 	defer rows.Close()
 
-	items := make([]models.Issue, 0)
+	items := make([]models.Inspection, 0)
 	for rows.Next() {
-		it, err := scanIssue(rows)
+		it, err := scanInspection(rows)
 		if err != nil {
 			continue
 		}
 		items = append(items, it)
 	}
-	h.attachPushStatuses(items)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":     items,
@@ -525,47 +681,35 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *Handler) GetIssueStats(w http.ResponseWriter, r *http.Request) {
-	stats := models.IssueStats{
-		BySource:    map[string]int{},
-		BySeverity:  map[string]int{},
-		ByComponent: map[string]int{},
+func (h *Handler) GetInspectionStats(w http.ResponseWriter, r *http.Request) {
+	stats := models.InspectionStats{
+		ByCategory: map[string]int{},
+		ByDefect:   map[string]int{},
 	}
 
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM issues`).Scan(&stats.Total)
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM issues WHERE status = '处理中'`).Scan(&stats.OpenCount)
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM issues WHERE status = '已结案'`).Scan(&stats.ClosedCount)
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM issues WHERE severity = '严重'`).Scan(&stats.SevereCount)
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM issues WHERE impact_delivery = '是'`).Scan(&stats.ImpactCount)
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM issues WHERE ` + pushStatusSQLCondition("pending")).Scan(&stats.PendingPushCount)
+	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM inspections`).Scan(&stats.Total)
+	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM inspections WHERE inspection_result = 'Pass'`).Scan(&stats.PassCount)
+	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM inspections WHERE inspection_result = 'Fail'`).Scan(&stats.FailCount)
+	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM inspections WHERE escalate_mrb = 'Y'`).Scan(&stats.MRBCount)
+	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM inspections WHERE escalate_mrb = 'Y' AND mrb_end_time = ''`).Scan(&stats.MRBOpenCount)
 
-	if rows, err := h.DB.Query(`SELECT source, COUNT(*) FROM issues GROUP BY source`); err == nil {
+	if rows, err := h.DB.Query(`SELECT material_category, COUNT(*) FROM inspections GROUP BY material_category ORDER BY COUNT(*) DESC LIMIT 8`); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var k string
 			var c int
 			if rows.Scan(&k, &c) == nil {
-				stats.BySource[k] = c
+				stats.ByCategory[k] = c
 			}
 		}
 	}
-	if rows, err := h.DB.Query(`SELECT severity, COUNT(*) FROM issues GROUP BY severity`); err == nil {
+	if rows, err := h.DB.Query(`SELECT defect_type, COUNT(*) FROM inspections WHERE defect_type != '' GROUP BY defect_type ORDER BY COUNT(*) DESC`); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var k string
 			var c int
 			if rows.Scan(&k, &c) == nil {
-				stats.BySeverity[k] = c
-			}
-		}
-	}
-	if rows, err := h.DB.Query(`SELECT component_name, COUNT(*) FROM issues GROUP BY component_name ORDER BY COUNT(*) DESC LIMIT 6`); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var k string
-			var c int
-			if rows.Scan(&k, &c) == nil {
-				stats.ByComponent[k] = c
+				stats.ByDefect[k] = c
 			}
 		}
 	}
@@ -573,106 +717,34 @@ func (h *Handler) GetIssueStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, stats)
 }
 
-func validateIssue(it *models.Issue) string {
-	it.IssueNo = strings.TrimSpace(it.IssueNo)
-	it.Title = strings.TrimSpace(it.Title)
-	it.OccurredDate = strings.TrimSpace(it.OccurredDate)
-	it.Source = strings.TrimSpace(it.Source)
-	it.ComponentName = strings.TrimSpace(it.ComponentName)
-	it.ComponentSupplier = strings.TrimSpace(it.ComponentSupplier)
-	it.ComponentPN = strings.TrimSpace(it.ComponentPN)
-	it.DefectSymptom = strings.TrimSpace(it.DefectSymptom)
-	it.ComponentDefectRate = strings.TrimSpace(it.ComponentDefectRate)
-	it.ComponentBatch = strings.TrimSpace(it.ComponentBatch)
-	it.Severity = strings.TrimSpace(it.Severity)
-	it.ServerVendor = strings.TrimSpace(it.ServerVendor)
-	it.ProjectName = strings.TrimSpace(it.ProjectName)
-	it.SystemDefectRate = strings.TrimSpace(it.SystemDefectRate)
-	it.PackageName = strings.TrimSpace(it.PackageName)
-	it.ShortTermAction = strings.TrimSpace(it.ShortTermAction)
-	it.LongTermAction = strings.TrimSpace(it.LongTermAction)
-	it.Report8D = strings.TrimSpace(it.Report8D)
-	it.ImpactDelivery = strings.TrimSpace(it.ImpactDelivery)
-	if it.Status != "已结案" {
-		it.Status = "处理中"
-	}
-
-	required := []struct {
-		val  string
-		name string
-	}{
-		{it.IssueNo, "问题单号"},
-		{it.Title, "问题单标题"},
-		{it.OccurredDate, "发生日期"},
-		{it.Source, "问题来源"},
-		{it.ComponentName, "部件名称"},
-		{it.ComponentSupplier, "部件供应商"},
-		{it.ComponentPN, "部件PN"},
-		{it.DefectSymptom, "不良现象"},
-		{it.ComponentDefectRate, "部件不良率"},
-		{it.ComponentBatch, "部件批次"},
-		{it.Severity, "严重度"},
-		{it.ServerVendor, "服务器厂商"},
-		{it.ProjectName, "项目名称"},
-		{it.SystemDefectRate, "整机不良率"},
-		{it.PackageName, "套餐"},
-		{it.ShortTermAction, "短期措施"},
-		{it.LongTermAction, "长期措施"},
-		{it.Report8D, "8D报告"},
-		{it.ImpactDelivery, "是否影响交付"},
-	}
-	for _, f := range required {
-		if f.val == "" {
-			return fmt.Sprintf("必填字段「%s」不能为空", f.name)
-		}
-	}
-	if it.Status == "已结案" {
-		if strings.TrimSpace(it.Responsibility) == "" {
-			return "结案前必须填写「问题定责」"
-		}
-		if strings.TrimSpace(it.DueDate) == "" {
-			return "结单时必须填写「截止日期」"
-		}
-	}
-	return ""
-}
-
-func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
-	var it models.Issue
+func (h *Handler) CreateInspection(w http.ResponseWriter, r *http.Request) {
+	var it models.Inspection
 	if err := json.NewDecoder(r.Body).Decode(&it); err != nil {
 		writeError(w, http.StatusBadRequest, "表单数据格式错误")
 		return
 	}
-	if msg := validateIssue(&it); msg != "" {
+	if msg := validateInspection(&it); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 
 	claims := auth.GetClaims(r.Context())
-	now := time.Now().Format("2006-01-02 15:04:05")
+	now := time.Now().UTC().Format("2006-01-02 15:04:05")
 
 	res, err := h.DB.Exec(`
-INSERT INTO issues (
-	issue_no, title, occurred_date, source, component_name, component_supplier,
-	component_pn, defect_symptom, component_defect_rate, component_batch, severity,
-	original_mpn, server_vendor, project_name, work_order_no, system_defect_rate,
-	package_name, server_sn, fault_code, root_cause, short_term_action, long_term_action,
-	responsibility, report_8d, due_date, impact_delivery, status,
+INSERT INTO inspections (
+	oxm, inspection_location, inspection_date, material_category, material_supplier,
+	mpn, lot_no, date_code, incoming_qty, sample_qty, arrival_date,
+	inspection_result, defect_type, escalate_mrb, mrb_start_time, mrb_end_time,
 	created_by, created_by_name, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		it.IssueNo, it.Title, it.OccurredDate, it.Source, it.ComponentName, it.ComponentSupplier,
-		it.ComponentPN, it.DefectSymptom, it.ComponentDefectRate, it.ComponentBatch, it.Severity,
-		it.OriginalMPN, it.ServerVendor, it.ProjectName, it.WorkOrderNo, it.SystemDefectRate,
-		it.PackageName, it.ServerSN, it.FaultCode, it.RootCause, it.ShortTermAction, it.LongTermAction,
-		it.Responsibility, it.Report8D, it.DueDate, it.ImpactDelivery, it.Status,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		it.OXM, it.InspectionLocation, it.InspectionDate, it.MaterialCategory, it.MaterialSupplier,
+		it.MPN, it.LotNo, it.DateCode, it.IncomingQty, it.SampleQty, it.ArrivalDate,
+		it.InspectionResult, it.DefectType, it.EscalateMRB, it.MRBStartTime, it.MRBEndTime,
 		claims.UserID, claims.DisplayName, now, now,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
-			writeError(w, http.StatusConflict, "问题单号已存在，请重新生成或修改")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "保存问题单失败: "+err.Error())
+		writeError(w, http.StatusInternalServerError, "保存检验记录失败: "+err.Error())
 		return
 	}
 	id, _ := res.LastInsertId()
@@ -684,88 +756,82 @@ INSERT INTO issues (
 	writeJSON(w, http.StatusCreated, it)
 }
 
-func (h *Handler) GetIssue(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) GetInspection(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的记录 ID")
 		return
 	}
-	it, err := scanIssue(h.DB.QueryRow(`SELECT `+issueSelectCols+` FROM issues WHERE id = ?`, id))
+	it, err := scanInspection(h.DB.QueryRow(`SELECT `+inspectionSelectCols+` FROM inspections WHERE id = ?`, id))
 	if err != nil {
-		writeError(w, http.StatusNotFound, "问题单不存在")
+		writeError(w, http.StatusNotFound, "检验记录不存在")
 		return
 	}
 	writeJSON(w, http.StatusOK, it)
 }
 
-func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) UpdateInspection(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的记录 ID")
 		return
 	}
-	var it models.Issue
+	var it models.Inspection
 	if err := json.NewDecoder(r.Body).Decode(&it); err != nil {
 		writeError(w, http.StatusBadRequest, "表单数据格式错误")
 		return
 	}
-	if msg := validateIssue(&it); msg != "" {
+	if msg := validateInspection(&it); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 
-	now := time.Now().Format("2006-01-02 15:04:05")
+	now := time.Now().UTC().Format("2006-01-02 15:04:05")
 	res, err := h.DB.Exec(`
-UPDATE issues SET
-	issue_no = ?, title = ?, occurred_date = ?, source = ?, component_name = ?, component_supplier = ?,
-	component_pn = ?, defect_symptom = ?, component_defect_rate = ?, component_batch = ?, severity = ?,
-	original_mpn = ?, server_vendor = ?, project_name = ?, work_order_no = ?, system_defect_rate = ?,
-	package_name = ?, server_sn = ?, fault_code = ?, root_cause = ?, short_term_action = ?, long_term_action = ?,
-	responsibility = ?, report_8d = ?, due_date = ?, impact_delivery = ?, status = ?, updated_at = ?
+UPDATE inspections SET
+	oxm = ?, inspection_location = ?, inspection_date = ?, material_category = ?, material_supplier = ?,
+	mpn = ?, lot_no = ?, date_code = ?, incoming_qty = ?, sample_qty = ?, arrival_date = ?,
+	inspection_result = ?, defect_type = ?, escalate_mrb = ?, mrb_start_time = ?, mrb_end_time = ?,
+	updated_at = ?
 WHERE id = ?`,
-		it.IssueNo, it.Title, it.OccurredDate, it.Source, it.ComponentName, it.ComponentSupplier,
-		it.ComponentPN, it.DefectSymptom, it.ComponentDefectRate, it.ComponentBatch, it.Severity,
-		it.OriginalMPN, it.ServerVendor, it.ProjectName, it.WorkOrderNo, it.SystemDefectRate,
-		it.PackageName, it.ServerSN, it.FaultCode, it.RootCause, it.ShortTermAction, it.LongTermAction,
-		it.Responsibility, it.Report8D, it.DueDate, it.ImpactDelivery, it.Status, now, id,
+		it.OXM, it.InspectionLocation, it.InspectionDate, it.MaterialCategory, it.MaterialSupplier,
+		it.MPN, it.LotNo, it.DateCode, it.IncomingQty, it.SampleQty, it.ArrivalDate,
+		it.InspectionResult, it.DefectType, it.EscalateMRB, it.MRBStartTime, it.MRBEndTime,
+		now, id,
 	)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
-			writeError(w, http.StatusConflict, "问题单号已存在")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "更新问题单失败")
+		writeError(w, http.StatusInternalServerError, "更新检验记录失败")
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		writeError(w, http.StatusNotFound, "问题单不存在")
+		writeError(w, http.StatusNotFound, "检验记录不存在")
 		return
 	}
-	updated, _ := scanIssue(h.DB.QueryRow(`SELECT `+issueSelectCols+` FROM issues WHERE id = ?`, id))
+	updated, _ := scanInspection(h.DB.QueryRow(`SELECT `+inspectionSelectCols+` FROM inspections WHERE id = ?`, id))
 	writeJSON(w, http.StatusOK, updated)
 }
 
-func (h *Handler) DeleteIssue(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) DeleteInspection(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的记录 ID")
 		return
 	}
-	res, err := h.DB.Exec(`DELETE FROM issues WHERE id = ?`, id)
+	res, err := h.DB.Exec(`DELETE FROM inspections WHERE id = ?`, id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "删除问题单失败")
+		writeError(w, http.StatusInternalServerError, "删除检验记录失败")
 		return
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		writeError(w, http.StatusNotFound, "问题单不存在")
+		writeError(w, http.StatusNotFound, "检验记录不存在")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"message": "删除成功"})
 }
 
-func (h *Handler) ExportIssuesExcel(w http.ResponseWriter, r *http.Request) {
-	where, args := h.buildIssueFilter(r)
-	rows, err := h.DB.Query(`SELECT `+issueSelectCols+` FROM issues`+where+` ORDER BY id DESC`, args...)
+func (h *Handler) ExportInspectionsExcel(w http.ResponseWriter, r *http.Request) {
+	where, args := h.buildInspectionFilter(r)
+	rows, err := h.DB.Query(`SELECT `+inspectionSelectCols+` FROM inspections`+where+` ORDER BY id DESC`, args...)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "导出失败")
 		return
@@ -775,58 +841,44 @@ func (h *Handler) ExportIssuesExcel(w http.ResponseWriter, r *http.Request) {
 	f := excelize.NewFile()
 	defer f.Close()
 
-	const sheet = "BS物料异常问题单"
-	defaultSheet := f.GetSheetName(0)
-	_ = f.SetSheetName(defaultSheet, sheet)
+	const sheet = "Sheet1"
+	_ = f.SetSheetName(f.GetSheetName(0), sheet)
 
 	headers := []struct {
 		title string
 		width float64
 	}{
-		{"问题单号", 20},
-		{"问题单标题", 44},
-		{"发生日期", 13},
-		{"问题来源", 18},
-		{"部件名称", 16},
-		{"部件供应商", 14},
-		{"部件PN", 22},
-		{"不良现象", 16},
-		{"部件不良率", 13},
-		{"部件批次", 13},
-		{"严重度", 10},
-		{"原厂MPN", 22},
-		{"服务器厂商", 14},
-		{"项目名称", 14},
-		{"工单号", 18},
-		{"整机不良率", 13},
-		{"套餐", 18},
-		{"服务器SN", 18},
-		{"故障代码", 16},
-		{"问题根因", 34},
-		{"短期措施", 34},
-		{"长期措施", 34},
-		{"问题定责", 14},
-		{"8D报告", 30},
-		{"截止日期", 13},
-		{"是否影响交付", 14},
-		{"单据状态", 11},
-		{"录入人", 12},
-		{"创建时间", 20},
+		{"OXM", 14},
+		{"检验地点", 16},
+		{"检验时间", 14},
+		{"物料类别", 20},
+		{"物料供应商", 18},
+		{"原厂料号MPN", 24},
+		{"物料批号Lot No", 18},
+		{"物料D/C", 12},
+		{"来料数量", 12},
+		{"抽样数量", 12},
+		{"到货时间", 14},
+		{"检验结果", 12},
+		{"缺陷类型", 18},
+		{"升级MRB（Y/N）", 16},
+		{"MRB开始时间", 20},
+		{"MRB结束时间", 20},
 	}
 
 	headerStyle, _ := f.NewStyle(&excelize.Style{
-		Font: &excelize.Font{Bold: true, Color: "#FFFFFF", Size: 11, Family: "Microsoft YaHei"},
-		Fill: excelize.Fill{Type: "pattern", Color: []string{"#1E293B"}, Pattern: 1},
+		Font: &excelize.Font{Bold: true, Color: "#1E293B", Size: 11, Family: "Microsoft YaHei"},
+		Fill: excelize.Fill{Type: "pattern", Color: []string{"#DEE0E3"}, Pattern: 1},
 		Alignment: &excelize.Alignment{
 			Horizontal: "center",
 			Vertical:   "center",
 			WrapText:   true,
 		},
 		Border: []excelize.Border{
-			{Type: "left", Color: "#334155", Style: 1},
-			{Type: "right", Color: "#334155", Style: 1},
-			{Type: "top", Color: "#334155", Style: 1},
-			{Type: "bottom", Color: "#334155", Style: 1},
+			{Type: "left", Color: "#CBD5E1", Style: 1},
+			{Type: "right", Color: "#CBD5E1", Style: 1},
+			{Type: "top", Color: "#CBD5E1", Style: 1},
+			{Type: "bottom", Color: "#CBD5E1", Style: 1},
 		},
 	})
 
@@ -844,11 +896,25 @@ func (h *Handler) ExportIssuesExcel(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 
+	textCellStyle, _ := f.NewStyle(&excelize.Style{
+		NumFmt: 49, // "@" text format so YYMM date codes / MPN / Lot No never lose leading zeros
+		Font:   &excelize.Font{Size: 10, Family: "Microsoft YaHei"},
+		Alignment: &excelize.Alignment{
+			Vertical: "center",
+			WrapText: true,
+		},
+		Border: []excelize.Border{
+			{Type: "left", Color: "#E2E8F0", Style: 1},
+			{Type: "right", Color: "#E2E8F0", Style: 1},
+			{Type: "top", Color: "#E2E8F0", Style: 1},
+			{Type: "bottom", Color: "#E2E8F0", Style: 1},
+		},
+	})
+
 	_ = f.SetRowHeight(sheet, 1, 26)
 	for i, col := range headers {
 		colName, _ := excelize.ColumnNumberToName(i + 1)
-		cell := fmt.Sprintf("%s1", colName)
-		_ = f.SetCellValue(sheet, cell, col.title)
+		_ = f.SetCellValue(sheet, colName+"1", col.title)
 		_ = f.SetColWidth(sheet, colName, colName, col.width)
 	}
 	lastCol, _ := excelize.ColumnNumberToName(len(headers))
@@ -856,21 +922,20 @@ func (h *Handler) ExportIssuesExcel(w http.ResponseWriter, r *http.Request) {
 
 	rowIdx := 2
 	for rows.Next() {
-		it, err := scanIssue(rows)
+		it, err := scanInspection(rows)
 		if err != nil {
 			continue
 		}
 		values := []any{
-			it.IssueNo, it.Title, it.OccurredDate, it.Source, it.ComponentName, it.ComponentSupplier,
-			it.ComponentPN, it.DefectSymptom, it.ComponentDefectRate, it.ComponentBatch, it.Severity, it.OriginalMPN,
-			it.ServerVendor, it.ProjectName, it.WorkOrderNo, it.SystemDefectRate, it.PackageName, it.ServerSN,
-			it.FaultCode, it.RootCause, it.ShortTermAction, it.LongTermAction, it.Responsibility, it.Report8D,
-			it.DueDate, it.ImpactDelivery, it.Status, it.CreatedByName, it.CreatedAt,
+			it.OXM, it.InspectionLocation, it.InspectionDate, it.MaterialCategory, it.MaterialSupplier,
+			it.MPN, it.LotNo, it.DateCode, it.IncomingQty, it.SampleQty, it.ArrivalDate,
+			it.InspectionResult, it.DefectType, it.EscalateMRB, it.MRBStartTime, it.MRBEndTime,
 		}
 		startCell := fmt.Sprintf("A%d", rowIdx)
 		endCell := fmt.Sprintf("%s%d", lastCol, rowIdx)
 		_ = f.SetSheetRow(sheet, startCell, &values)
 		_ = f.SetCellStyle(sheet, startCell, endCell, cellStyle)
+		_ = f.SetCellStyle(sheet, fmt.Sprintf("F%d", rowIdx), fmt.Sprintf("H%d", rowIdx), textCellStyle)
 		_ = f.SetRowHeight(sheet, rowIdx, 22)
 		rowIdx++
 	}
@@ -878,16 +943,15 @@ func (h *Handler) ExportIssuesExcel(w http.ResponseWriter, r *http.Request) {
 	_ = f.SetPanes(sheet, &excelize.Panes{
 		Freeze:      true,
 		Split:       false,
-		XSplit:      1,
 		YSplit:      1,
-		TopLeftCell: "B2",
-		ActivePane:  "bottomRight",
+		TopLeftCell: "A2",
+		ActivePane:  "bottomLeft",
 	})
 	_ = f.AutoFilter(sheet, fmt.Sprintf("A1:%s%d", lastCol, max(1, rowIdx-1)), nil)
 
-	ts := time.Now().Format("20060102_150405")
-	utf8Name := fmt.Sprintf("BS物料异常问题单_%s.xlsx", ts)
-	asciiName := fmt.Sprintf("BS_Issues_%s.xlsx", ts)
+	ts := time.Now().In(materialIssuePushLocation()).Format("20060102_150405")
+	utf8Name := fmt.Sprintf("来料检验记录_%s.xlsx", ts)
+	asciiName := fmt.Sprintf("IQC_Inspections_%s.xlsx", ts)
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, asciiName, url.PathEscape(utf8Name)))
 

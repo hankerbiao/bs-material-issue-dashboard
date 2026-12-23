@@ -144,7 +144,7 @@ export function FilterMenu({
           {title}
         </span>
           <button type="button" className="ui-fm__clear" disabled={chips.length === 0} onClick={() => commit({})}>
-            Clear all
+            清空全部
           </button>
         </div>
 
@@ -191,7 +191,7 @@ export function FilterMenu({
                 </span>
                   <span className="ui-fm__group-count">{g.options.length.toLocaleString("en-US")}</span>
                   <span className="ui-fm__group-picked" aria-live="polite">
-                    {count > 0 ? `${count} filter${count === 1 ? "" : "s"}` : ""}
+                    {count > 0 ? `已选 ${count} 项` : ""}
                   </span>
                 </button>
                 {/* Opens and closes by animating its grid row from 0 to the content height */}
@@ -244,7 +244,7 @@ export function FilterMenu({
                 <path d="M12 19V5m0 0-5 5m5-5 5 5" />
               </svg>
             </kbd>
-            To navigate
+            上下切换
           </span>
           <span className="ui-fm__hint">
             <kbd>
@@ -252,7 +252,7 @@ export function FilterMenu({
                 <path d="M18 6v6.5a2 2 0 0 1-2 2H7m0 0 3.5-3.5M7 14.5 10.5 18" />
               </svg>
             </kbd>
-            To select
+            确认选择
           </span>
         </div>
       )}

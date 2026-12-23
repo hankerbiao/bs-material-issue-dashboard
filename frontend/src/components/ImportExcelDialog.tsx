@@ -24,7 +24,7 @@ export function ImportExcelDialog({ open, onOpenChange, onImported }: ImportExce
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    toast.push("info", "正在下载 26 列标准导入模板");
+    toast.push("info", "正在下载 16 列标准导入模板 (.xlsx)");
   }
 
   return (
@@ -34,8 +34,8 @@ export function ImportExcelDialog({ open, onOpenChange, onImported }: ImportExce
         if (!v) setResult(null);
         onOpenChange(v);
       }}
-      title="Excel 批量导入问题单"
-      description="支持标准 26 列 .xlsx 模板；问题单号与标题留空时将自动按规范生成"
+      title="Excel 批量导入检验记录"
+      description="支持标准 16 列 .xlsx 模板（含下拉校验）；OXM 留空默认「畅快算」，SATA SSD / NVME 自动合并为 SSD"
       size="lg"
       footer={
         <>
@@ -52,15 +52,19 @@ export function ImportExcelDialog({ open, onOpenChange, onImported }: ImportExce
         <Dropzone
           accept={[".xlsx"]}
           maxSize={20 * 1024 * 1024}
-          hint="拖拽或选择 .xlsx 文件（≤ 20MB），首行表头需包含「部件名称」「部件PN」「短期措施」「长期措施」等字段名"
+          hint="拖拽或选择 .xlsx 文件（≤ 20MB），首行表头需包含「OXM」「检验地点」「检验时间」「物料类别」「原厂料号MPN」「检验结果」等标准字段"
           onUpload={async (file, onProgress) => {
-            const res = await api.importIssuesExcel(file, onProgress);
+            const res = await api.importInspectionsExcel(file, onProgress);
             setResult(res);
             if (res.imported > 0) {
-              toast.push("success", `成功导入 ${res.imported} 条问题单`, res.skipped > 0 ? `跳过 ${res.skipped} 条异常行` : undefined);
+              toast.push(
+                "success",
+                `成功导入 ${res.imported} 条检验记录`,
+                res.skipped > 0 ? `跳过 ${res.skipped} 条异常行` : undefined
+              );
               onImported();
             } else {
-              toast.push("error", "未导入有效记录", res.errors[0] || "请检查模板字段是否完整");
+              toast.push("error", "未导入有效记录", res.errors[0] || "请检查模板字段与日期格式是否符合规范");
             }
           }}
         />

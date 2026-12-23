@@ -2,20 +2,23 @@
 set -euo pipefail
 
 # ==============================================================================
-# BS 物料异常问题单看板 — 一键构建与快速部署脚本
+# 来料检验数据看板 — 一键构建与 Nginx + Go 部署脚本
 # Deployment target is supplied with REMOTE_USER and REMOTE_HOST.
 # 用法：
-#   ./deploy.sh                  # 全量构建前后端并部署重启
-#   SKIP_FRONTEND=1 ./deploy.sh  # 仅更新后端（跳过前端打包）
-#   SKIP_BACKEND=1 ./deploy.sh   # 仅更新前端（跳过后端编译）
-#   APP_PORT=8095 ./deploy.sh    # 指定服务端口
+#   REMOTE_USER=root REMOTE_HOST=10.17.150.235 ./deploy.sh
+#   SKIP_FRONTEND=1 ... ./deploy.sh  # 仅更新后端
+#   SKIP_BACKEND=1  ... ./deploy.sh  # 仅更新前端
 # ==============================================================================
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REMOTE_USER="${REMOTE_USER:?请设置 REMOTE_USER}"
 REMOTE_HOST="${REMOTE_HOST:?请设置 REMOTE_HOST}"
 REMOTE_DIR="${REMOTE_DIR:-/data/bs-issue-portal}"
+APP_SUBPATH="${APP_SUBPATH:-bytedance-iqc}"
 APP_PORT="${APP_PORT:-8095}"
+BACKEND_PORT="${BACKEND_PORT:-18095}"
+NGINX_SITE_NAME="${NGINX_SITE_NAME:-${APP_SUBPATH}}"
+NGINX_WEB_ROOT="${NGINX_WEB_ROOT:-/srv/www/${APP_SUBPATH}}"
 SKIP_FRONTEND="${SKIP_FRONTEND:-0}"
 SKIP_BACKEND="${SKIP_BACKEND:-0}"
 
@@ -23,16 +26,18 @@ SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=8)
 REMOTE="${REMOTE_USER}@${REMOTE_HOST}"
 
 echo "============================================================"
-echo "▶ 目标服务器: ${REMOTE}:${REMOTE_DIR}"
-echo "▶ 服务端口:   0.0.0.0:${APP_PORT}"
+echo "▶ 目标服务器:   ${REMOTE}:${REMOTE_DIR}"
+echo "▶ Nginx 地址:   http://${REMOTE_HOST}:${APP_PORT}/${APP_SUBPATH}/"
+echo "▶ 静态资源目录: ${NGINX_WEB_ROOT}"
+echo "▶ 后端监听:     127.0.0.1:${BACKEND_PORT}"
 echo "============================================================"
 
-# 1. Build frontend
+# 1. Build frontend with subpath base
 if [[ "$SKIP_FRONTEND" != "1" ]]; then
-  echo "▶ [1/4] 构建前端生产包 (frontend/dist)..."
-  (cd "$ROOT_DIR/frontend" && npm run build)
+  echo "▶ [1/5] 构建前端生产包 (VITE_BASE_PATH=/${APP_SUBPATH}/)..."
+  (cd "$ROOT_DIR/frontend" && VITE_BASE_PATH="/${APP_SUBPATH}/" npm run build)
 else
-  echo "▶ [1/4] 跳过前端构建 (SKIP_FRONTEND=1)"
+  echo "▶ [1/5] 跳过前端构建 (SKIP_FRONTEND=1)"
 fi
 
 # 2. Cross-compile Go backend for Linux amd64 (pure Go SQLite, CGO_ENABLED=0)
@@ -40,27 +45,27 @@ BUILD_TMP="$(mktemp -d)"
 trap 'rm -rf "$BUILD_TMP"' EXIT
 
 if [[ "$SKIP_BACKEND" != "1" ]]; then
-  echo "▶ [2/4] 交叉编译 Linux amd64 Go 后端..."
+  echo "▶ [2/5] 交叉编译 Linux amd64 Go 后端..."
   (cd "$ROOT_DIR/backend" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$BUILD_TMP/server" ./cmd/server)
 else
-  echo "▶ [2/4] 跳过后端编译 (SKIP_BACKEND=1)"
+  echo "▶ [2/5] 跳过后端编译 (SKIP_BACKEND=1)"
 fi
 
-# 3. Generate remote service management script
+# 3. Generate remote service management script (backend loopback-only behind Nginx)
 cat > "$BUILD_TMP/service.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 
 BASE_DIR="$(cd "$(dirname "$0")" && pwd)"
-PORT="${PORT:-8095}"
+HOST="${HOST:-127.0.0.1}"
+PORT="${PORT:-18095}"
 DB_PATH="${DB_PATH:-$BASE_DIR/backend/data/portal.db}"
-STATIC_DIR="${STATIC_DIR:-$BASE_DIR/frontend/dist}"
 BIN="$BASE_DIR/backend/server"
 LOG_DIR="$BASE_DIR/logs"
 PID_FILE="$BASE_DIR/server.pid"
 LOG_FILE="$LOG_DIR/server.log"
 
-mkdir -p "$BASE_DIR/backend/data/uploads" "$LOG_DIR"
+mkdir -p "$BASE_DIR/backend/data" "$LOG_DIR"
 
 is_running() {
   if [[ -f "$PID_FILE" ]]; then
@@ -88,7 +93,6 @@ stop_svc() {
     kill -9 "$pid" 2>/dev/null || true
   fi
   rm -f "$PID_FILE"
-  # Also ensure no stale binary from this directory is holding the port
   pkill -f "$BIN" 2>/dev/null || true
 }
 
@@ -97,9 +101,9 @@ start_svc() {
     echo "Server already running (PID $(cat "$PID_FILE"))"
     return 0
   fi
-  echo "Starting BS Issue Portal on 0.0.0.0:${PORT} ..."
+  echo "Starting IQC Inspection Portal API on ${HOST}:${PORT} ..."
   cd "$BASE_DIR/backend"
-  nohup env PORT="$PORT" DB_PATH="$DB_PATH" STATIC_DIR="$STATIC_DIR" "$BIN" >> "$LOG_FILE" 2>&1 < /dev/null &
+  nohup env HOST="$HOST" PORT="$PORT" DB_PATH="$DB_PATH" "$BIN" >> "$LOG_FILE" 2>&1 < /dev/null &
   echo $! > "$PID_FILE"
   sleep 1
   if is_running; then
@@ -117,7 +121,7 @@ case "${1:-status}" in
   restart) stop_svc; start_svc ;;
   status)
     if is_running; then
-      echo "Running (PID $(cat "$PID_FILE")), Port: $PORT"
+      echo "Running (PID $(cat "$PID_FILE")), Listen: ${HOST}:${PORT}"
     else
       echo "Stopped"
       exit 1
@@ -134,35 +138,92 @@ esac
 EOF
 chmod +x "$BUILD_TMP/service.sh"
 
-# 4. Sync files to remote server (preserving remote database, uploads, and logs)
-echo "▶ [3/4] 同步文件至 ${REMOTE}:${REMOTE_DIR} ..."
-ssh "${SSH_OPTS[@]}" "$REMOTE" "mkdir -p '${REMOTE_DIR}/backend/data/uploads' '${REMOTE_DIR}/frontend/dist' '${REMOTE_DIR}/logs'"
+# 4. Generate Nginx site config
+cat > "$BUILD_TMP/${NGINX_SITE_NAME}.nginx.conf" <<EOF
+server {
+    listen ${APP_PORT};
+    server_name _;
+    charset utf-8;
+    client_max_body_size 25m;
 
-# Stop before replacing binary so Linux doesn't fail with ETXTBSY ("Text file busy")
+    access_log /var/log/nginx/${NGINX_SITE_NAME}.access.log;
+    error_log /var/log/nginx/${NGINX_SITE_NAME}.error.log;
+
+    location = / {
+        return 302 /${APP_SUBPATH}/;
+    }
+
+    location = /${APP_SUBPATH} {
+        return 301 /${APP_SUBPATH}/;
+    }
+
+    location = /api/health {
+        proxy_pass http://127.0.0.1:${BACKEND_PORT}/api/health;
+    }
+
+    location /${APP_SUBPATH}/api/ {
+        proxy_pass http://127.0.0.1:${BACKEND_PORT}/api/;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 60s;
+    }
+
+    location ^~ /${APP_SUBPATH}/assets/ {
+        alias ${NGINX_WEB_ROOT}/assets/;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        access_log off;
+    }
+
+    location /${APP_SUBPATH}/ {
+        alias ${NGINX_WEB_ROOT}/;
+        index index.html;
+        try_files \$uri \$uri/ /${APP_SUBPATH}/index.html;
+        add_header Cache-Control "no-cache";
+    }
+
+    location ~ /\. {
+        deny all;
+    }
+}
+EOF
+
+# 5. Sync files to remote server (preserving remote database and logs)
+echo "▶ [3/5] 同步文件至 ${REMOTE} ..."
+ssh "${SSH_OPTS[@]}" "$REMOTE" "mkdir -p '${REMOTE_DIR}/backend/data' '${REMOTE_DIR}/logs' '${NGINX_WEB_ROOT}'"
+
 if [[ "$SKIP_BACKEND" != "1" ]]; then
   ssh "${SSH_OPTS[@]}" "$REMOTE" "if [ -x '${REMOTE_DIR}/service.sh' ]; then '${REMOTE_DIR}/service.sh' stop; fi" || true
   rsync -avz -e "ssh ${SSH_OPTS[*]}" "$BUILD_TMP/server" "${REMOTE}:${REMOTE_DIR}/backend/server"
 fi
 
 if [[ "$SKIP_FRONTEND" != "1" ]]; then
-  rsync -avz --delete -e "ssh ${SSH_OPTS[*]}" "$ROOT_DIR/frontend/dist/" "${REMOTE}:${REMOTE_DIR}/frontend/dist/"
+  rsync -avz --delete -e "ssh ${SSH_OPTS[*]}" "$ROOT_DIR/frontend/dist/" "${REMOTE}:${NGINX_WEB_ROOT}/"
+  ssh "${SSH_OPTS[@]}" "$REMOTE" "chmod -R a+rX '${NGINX_WEB_ROOT}'"
 fi
 
 rsync -avz -e "ssh ${SSH_OPTS[*]}" "$BUILD_TMP/service.sh" "${REMOTE}:${REMOTE_DIR}/service.sh"
+rsync -avz -e "ssh ${SSH_OPTS[*]}" "$BUILD_TMP/${NGINX_SITE_NAME}.nginx.conf" "${REMOTE}:/etc/nginx/sites-available/${NGINX_SITE_NAME}"
 
-echo "▶ [4/4] 启动并验证远程服务..."
-ssh "${SSH_OPTS[@]}" "$REMOTE" "PORT='${APP_PORT}' '${REMOTE_DIR}/service.sh' restart"
+echo "▶ [4/5] 启动后端服务并重载 Nginx..."
+ssh "${SSH_OPTS[@]}" "$REMOTE" "
+  HOST='127.0.0.1' PORT='${BACKEND_PORT}' '${REMOTE_DIR}/service.sh' restart
+  ln -sfn '/etc/nginx/sites-available/${NGINX_SITE_NAME}' '/etc/nginx/sites-enabled/${NGINX_SITE_NAME}'
+  nginx -t
+  systemctl reload nginx
+"
 
-# Health check
+echo "▶ [5/5] 验证 Nginx 前端与 API 代理..."
 sleep 1
-if curl -fsS --max-time 5 "http://${REMOTE_HOST}:${APP_PORT}/api/health" >/dev/null 2>&1; then
+if curl -fsS --max-time 5 "http://${REMOTE_HOST}:${APP_PORT}/${APP_SUBPATH}/api/health" >/dev/null 2>&1; then
   echo "============================================================"
   echo "✅ 部署成功！外部可访问地址："
-  echo "   前端看板: http://${REMOTE_HOST}:${APP_PORT}/"
-  echo "   健康检查: http://${REMOTE_HOST}:${APP_PORT}/api/health"
-  echo "   首次登录后请立即修改管理员初始口令。"
+  echo "   前端看板: http://${REMOTE_HOST}:${APP_PORT}/${APP_SUBPATH}/"
+  echo "   健康检查: http://${REMOTE_HOST}:${APP_PORT}/${APP_SUBPATH}/api/health"
   echo "============================================================"
 else
-  echo "⚠️ 远程服务已启动，但本机直接访问 http://${REMOTE_HOST}:${APP_PORT}/api/health 未响应（请检查服务器防火墙/安全组）。"
-  ssh "${SSH_OPTS[@]}" "$REMOTE" "curl -fsS http://127.0.0.1:${APP_PORT}/api/health && echo ' (远程本机健康检查正常)'"
+  echo "⚠️ 服务已启动，但本机直接访问 http://${REMOTE_HOST}:${APP_PORT}/${APP_SUBPATH}/api/health 未响应。"
+  ssh "${SSH_OPTS[@]}" "$REMOTE" "curl -fsS http://127.0.0.1:${APP_PORT}/${APP_SUBPATH}/api/health && echo ' (远程本机健康检查正常)'"
 fi

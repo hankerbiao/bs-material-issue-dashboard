@@ -338,7 +338,7 @@ export function StepperForm<V extends Record<string, unknown>>({
   const errors = attempted[index] ? current.validate?.(values) ?? {} : {};
   const valid = !hasErrors(current.validate?.(values));
   const last = index === n - 1;
-  const label = submitting ? submittingLabel : last ? submitLabel : returnTo !== null && returnTo > index ? `Back to ${lower(text(steps[returnTo].title))}` : "Continue";
+  const label = submitting ? submittingLabel : last ? submitLabel : returnTo !== null && returnTo > index ? `返回${text(steps[returnTo].title)}` : "下一步";
 
   const ctx: StepContext<V> = { values, setValues, errors, goTo, next: () => formRef.current?.requestSubmit() };
 
@@ -410,10 +410,10 @@ export function StepperForm<V extends Record<string, unknown>>({
         <div className="ui-stp__compact" aria-hidden="true">
           <span className="ui-stp__compact-text" key={done ? "done" : index}>
             {done ? (
-              <>All {fmt(n)} steps done</>
+              <>全部 {fmt(n)} 步已完成</>
             ) : (
               <>
-                Step {fmt(index + 1)} of {fmt(n)}
+                第 {fmt(index + 1)} / {fmt(n)} 步
                 <span className="ui-stp__compact-dot">·</span>
                 <span className="ui-stp__compact-title" dir="auto">
                   {current.title}
@@ -451,7 +451,7 @@ export function StepperForm<V extends Record<string, unknown>>({
           <div className="ui-stp__foot" inert={done}>
             <button type="button" className="ui-stp__btn ui-stp__btn-ghost" data-hidden={index === 0 || undefined} disabled={index === 0 || submitting} onClick={back}>
               <Glyph d={icons.back} />
-              Back
+              上一步
             </button>
             {submitError && (
               <span className="ui-stp__submit-error" role="alert" dir="auto">

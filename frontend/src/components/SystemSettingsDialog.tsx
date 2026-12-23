@@ -196,7 +196,7 @@ export function SystemSettingsDialog({
                 <CardContent className="settings-about-grid">
                   <div className="settings-about-item">
                     <span className="detail-label">系统名称</span>
-                    <strong>BS 物料异常问题单录入看板</strong>
+                    <strong>来料检验数据录入看板</strong>
                   </div>
                   <div className="settings-about-item">
                     <span className="detail-label">当前版本</span>

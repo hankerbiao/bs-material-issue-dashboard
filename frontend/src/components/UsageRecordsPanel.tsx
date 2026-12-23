@@ -4,19 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { RefreshIcon } from "@/components/Icons";
 import type { OperationsUsage } from "@/types";
-
-function formatVisitedAt(value: string) {
-  if (!value) return "—";
-  const date = new Date(value.replace(" ", "T"));
-  return Number.isNaN(date.getTime())
-    ? value
-    : new Intl.DateTimeFormat("zh-CN", {
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-      }).format(date);
-}
+import { formatBeijingDateTime } from "@/lib/datetime";
 
 export function UsageRecordsPanel() {
   const [days, setDays] = useState<7 | 30>(30);
@@ -154,7 +142,7 @@ export function UsageRecordsPanel() {
                         <span>@{visit.username} · {visit.department || "未分配部门"}</span>
                       </div>
                       <Badge tone="neutral" size="sm">{visit.page_label}</Badge>
-                      <time>{formatVisitedAt(visit.visited_at)}</time>
+                      <time>{formatBeijingDateTime(visit.visited_at)}</time>
                     </div>
                   ))}
                 </div>
@@ -191,7 +179,7 @@ export function UsageRecordsPanel() {
                       <td>{user.department || "未分配"}</td>
                       <td>{user.page_views.toLocaleString("zh-CN")}</td>
                       <td>{user.pages_visited} / {pageCount}</td>
-                      <td>{formatVisitedAt(user.last_visited_at)}</td>
+                      <td>{formatBeijingDateTime(user.last_visited_at)}</td>
                       <td>
                         <Badge tone={user.active ? "success" : "neutral"} size="sm">
                           {user.active ? "已启用" : "已停用"}

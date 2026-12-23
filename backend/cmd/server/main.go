@@ -13,6 +13,10 @@ import (
 )
 
 func main() {
+	host := os.Getenv("HOST")
+	if host == "" {
+		host = "0.0.0.0"
+	}
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
@@ -38,7 +42,7 @@ func main() {
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
 
-	// Auth (username + password only)
+	// Auth (username + password)
 	mux.HandleFunc("POST /api/auth/login", h.Login)
 	mux.HandleFunc("GET /api/auth/me", h.RequireAuth(h.Me))
 	mux.HandleFunc("POST /api/auth/change-password", h.RequireAuth(h.ChangePassword))
@@ -50,44 +54,34 @@ func main() {
 	mux.HandleFunc("DELETE /api/users/{id}", h.RequireAdmin(h.DeleteUser))
 	mux.HandleFunc("POST /api/users/{id}/reset-password", h.RequireAdmin(h.ResetUserPassword))
 
-	// SCADA Auto-Collect & Settings
-	mux.HandleFunc("GET /api/scada/lookup", h.RequireAuth(h.ScadaLookup))
-	mux.HandleFunc("GET /api/scada/pn-lookup", h.RequireAuth(h.ScadaPNLookup))
-	mux.HandleFunc("GET /api/settings/scada", h.RequireAuth(h.GetScadaConfig))
-	mux.HandleFunc("PUT /api/settings/scada", h.RequireAdmin(h.UpdateScadaConfig))
-
-	// Operations & Usage Telemetry (admin only)
+	// Operations & Usage Telemetry
 	mux.HandleFunc("POST /api/operations/page-view", h.RequireAuth(h.TrackPageView))
 	mux.HandleFunc("GET /api/operations/usage", h.RequireAdmin(h.GetOperationsUsage))
 
-	// Issues (26 fields)
-	mux.HandleFunc("GET /api/issues/stats", h.RequireAuth(h.GetIssueStats))
-	mux.HandleFunc("GET /api/issues/next-no", h.RequireAuth(h.NextIssueNo))
-	mux.HandleFunc("GET /api/issues/export", h.RequireAuth(h.ExportIssuesExcel))
-	mux.HandleFunc("GET /api/issues/template", h.RequireAuth(h.DownloadIssueTemplate))
-	mux.HandleFunc("POST /api/issues/import", h.RequireAuth(h.ImportIssuesExcel))
-	mux.HandleFunc("POST /api/uploads/8d", h.RequireAuth(h.Upload8DReport))
-	mux.HandleFunc("GET /api/uploads/8d/{filename}", h.Serve8DReport)
-	mux.HandleFunc("GET /api/issues", h.RequireAuth(h.ListIssues))
-	mux.HandleFunc("POST /api/issues", h.RequireAuth(h.CreateIssue))
-	mux.HandleFunc("GET /api/issues/{id}", h.RequireAuth(h.GetIssue))
-	mux.HandleFunc("GET /api/issues/{id}/push-history", h.RequireAuth(h.ListIssuePushHistory))
-	mux.HandleFunc("PUT /api/issues/{id}", h.RequireAuth(h.UpdateIssue))
-	mux.HandleFunc("DELETE /api/issues/{id}", h.RequireAuth(h.DeleteIssue))
+	// Inspections (16 standard IQC fields)
+	mux.HandleFunc("GET /api/inspections/stats", h.RequireAuth(h.GetInspectionStats))
+	mux.HandleFunc("GET /api/inspections/export", h.RequireAuth(h.ExportInspectionsExcel))
+	mux.HandleFunc("GET /api/inspections/template", h.RequireAuth(h.DownloadInspectionTemplate))
+	mux.HandleFunc("POST /api/inspections/import", h.RequireAuth(h.ImportInspectionsExcel))
+	mux.HandleFunc("GET /api/inspections", h.RequireAuth(h.ListInspections))
+	mux.HandleFunc("POST /api/inspections", h.RequireAuth(h.CreateInspection))
+	mux.HandleFunc("GET /api/inspections/{id}", h.RequireAuth(h.GetInspection))
+	mux.HandleFunc("PUT /api/inspections/{id}", h.RequireAuth(h.UpdateInspection))
+	mux.HandleFunc("DELETE /api/inspections/{id}", h.RequireAuth(h.DeleteInspection))
 
-	// Third-party Active Push (Targets, Preview, Execute, Logs, Retry)
-	mux.HandleFunc("GET /api/push/targets", h.RequireAuth(h.ListPushTargets))
-	mux.HandleFunc("POST /api/push/targets", h.RequireAdmin(h.CreatePushTarget))
-	mux.HandleFunc("PUT /api/push/targets/{id}", h.RequireAdmin(h.UpdatePushTarget))
-	mux.HandleFunc("DELETE /api/push/targets/{id}", h.RequireAdmin(h.DeletePushTarget))
-	mux.HandleFunc("POST /api/push/targets/{id}/test", h.RequireAdmin(h.TestPushTarget))
-	mux.HandleFunc("POST /api/push/preview", h.RequireAuth(h.PreviewPush))
-	mux.HandleFunc("POST /api/push/execute", h.RequireAuth(h.ExecutePush))
-	mux.HandleFunc("GET /api/push/logs", h.RequireAuth(h.ListPushLogs))
-	mux.HandleFunc("GET /api/push/logs/{id}", h.RequireAuth(h.GetPushLog))
-	mux.HandleFunc("POST /api/push/logs/{id}/retry", h.RequireAuth(h.RetryPushLog))
+	// Material Issues (BDMI)
+	mux.HandleFunc("GET /api/material-issues/push/jobs/{id}", h.RequireAuth(h.GetMaterialIssuePushJob))
+	mux.HandleFunc("GET /api/material-issues/push/settings", h.RequireAuth(h.GetMaterialIssuePushSettings))
+	mux.HandleFunc("PUT /api/material-issues/push/settings", h.RequireAdmin(h.UpdateMaterialIssuePushSettings))
+	mux.HandleFunc("POST /api/material-issues/push", h.RequireAuth(h.PushMaterialIssues))
+	mux.HandleFunc("GET /api/material-issues/stats", h.RequireAuth(h.GetMaterialIssueStats))
+	mux.HandleFunc("GET /api/material-issues", h.RequireAuth(h.ListMaterialIssues))
+	mux.HandleFunc("POST /api/material-issues", h.RequireAuth(h.CreateMaterialIssue))
+	mux.HandleFunc("GET /api/material-issues/{id}", h.RequireAuth(h.GetMaterialIssue))
+	mux.HandleFunc("PUT /api/material-issues/{id}", h.RequireAuth(h.UpdateMaterialIssue))
+	mux.HandleFunc("DELETE /api/material-issues/{id}", h.RequireAuth(h.DeleteMaterialIssue))
 
-	// Optional static frontend serving (for unified single-port production deployment)
+	// Optional static frontend serving
 	if staticDir := strings.TrimSpace(os.Getenv("STATIC_DIR")); staticDir != "" {
 		if info, err := os.Stat(staticDir); err == nil && info.IsDir() {
 			log.Printf("Serving static frontend from %s", staticDir)
@@ -97,10 +91,13 @@ func main() {
 		}
 	}
 
+	go h.RunMaterialIssuePushScheduler()
+
+	listenAddr := host + ":" + port
 	handler := withCORS(mux)
-	log.Printf("BS Issue Portal API server listening on http://0.0.0.0:%s (db: %s)", port, dbPath)
+	log.Printf("IQC Inspection Portal API server listening on http://%s (db: %s)", listenAddr, dbPath)
 	log.Printf("Default admin account: admin / admin123")
-	if err := http.ListenAndServe(":"+port, handler); err != nil {
+	if err := http.ListenAndServe(listenAddr, handler); err != nil {
 		log.Fatal(err)
 	}
 }

@@ -15,6 +15,7 @@ import { Switch } from "@/components/ui/switch";
 import { TextField } from "@/components/ui/text-field";
 import { EditIcon, KeyIcon, PlusIcon, RefreshIcon, SearchIcon, TrashIcon, UsersIcon } from "@/components/Icons";
 import { useToast } from "@/components/Toast";
+import { formatBeijingDateTime } from "@/lib/datetime";
 
 interface UsersPageProps {
   currentUser: User;
@@ -96,7 +97,7 @@ export function UsersPage({ currentUser, embedded = false }: UsersPageProps) {
         department: u.department || "—",
         role_label: u.role === "admin" ? "管理员" : "普通用户",
         status_label: u.active ? "已启用" : "已停用",
-        created_at: u.created_at,
+        created_at: formatBeijingDateTime(u.created_at),
       })),
     [users, currentUser.id]
   );
@@ -218,7 +219,7 @@ export function UsersPage({ currentUser, embedded = false }: UsersPageProps) {
             <Badge tone="neutral" size="sm">共 {users.length} 人</Badge>
           </div>
           <p className="settings-section-desc">
-            管理各业务组（IQC、产测、DOA、供应商质量）的登录账号、角色与启停状态
+            管理各业务组（IQC、SQE、物料质量、计划与交付）的登录账号、角色与启停状态
           </p>
         </div>
         <div className="page-actions">
@@ -460,7 +461,7 @@ export function UsersPage({ currentUser, embedded = false }: UsersPageProps) {
           if (!v) setDeleteTarget(null);
         }}
         title="确认删除该用户？"
-        description={`将永久删除账号 ${deleteTarget?.username ?? ""}（${deleteTarget?.display_name ?? ""}），其已录入的历史问题单数据将被保留。`}
+        description={`将永久删除账号 ${deleteTarget?.username ?? ""}（${deleteTarget?.display_name ?? ""}），其已录入的历史检验记录将被保留。`}
         confirmLabel="确认删除"
         cancelLabel="取消"
         danger

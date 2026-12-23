@@ -12,10 +12,14 @@ export type DataColumn = {
   key: string;
   label: string;
   icon?: ReactNode;
-  /** title: logo and name · tag: colored pill with a picker · link: underlined URL · number · text */
-  type?: "title" | "tag" | "link" | "number" | "text";
+  /** title: logo and name · tag: colored pill with a picker · link: underlined URL · number · text · actions: custom buttons */
+  type?: "title" | "tag" | "link" | "number" | "text" | "actions";
   /** Column width, any CSS length */
   width?: string;
+  /** Pin column horizontally while scrolling */
+  pinned?: "left" | "right";
+  /** false disables column header click sorting */
+  sortable?: boolean;
   /** false makes the column read only – edits, pastes and clears skip it */
   editable?: boolean;
   /** Choices for a tag column – defaults to the tags already in the column */
@@ -45,6 +49,14 @@ export type DataTableProps = {
   editable?: boolean;
   /** false hides row selection checkboxes */
   selectable?: boolean;
+  /** Selected row ids, used to keep selections visible across paginated data */
+  selectedIds?: string[];
+  /** Hide the top title header bar */
+  hideHeader?: boolean;
+  /** Hide the bottom status footer bar */
+  hideFooter?: boolean;
+  /** Called when a non-action cell is double-clicked in read-only mode */
+  onRowDoubleClick?: (rowId: string) => void;
   /** Called with all rows after every edit, paste, clear, delete, undo or redo */
   onRowsChange?: (rows: DataRow[]) => void;
   onSelectionChange?: (ids: string[]) => void;
@@ -86,6 +98,10 @@ export function DataTable({
   tagTones = NO_TONES,
   editable = true,
   selectable = true,
+  selectedIds,
+  hideHeader = false,
+  hideFooter = false,
+  onRowDoubleClick,
   onRowsChange,
   onSelectionChange,
   className,
@@ -127,6 +143,7 @@ export function DataTable({
       return text(x).localeCompare(text(y), undefined, { numeric: true }) * dir;
     });
   }, [rows, sort, columns]);
+  const selected = useMemo(() => (selectedIds ? new Set(selectedIds) : checked), [selectedIds, checked]);
 
   const canEdit = (c: number) => editable && columns[c]?.editable !== false;
 
@@ -329,8 +346,9 @@ export function DataTable({
     setChecked(next);
     onSelectionChange?.(rows.filter((r) => next.has(r.id)).map((r) => r.id));
   };
-  const all = view.length > 0 && checked.size === view.length;
-  const some = checked.size > 0 && !all;
+  const visibleSelectedCount = view.filter((row) => selected.has(row.id)).length;
+  const all = view.length > 0 && visibleSelectedCount === view.length;
+  const some = visibleSelectedCount > 0 && !all;
 
   const addRow = () => {
     added.current += 1;
@@ -345,7 +363,7 @@ export function DataTable({
   };
 
   const deleteChecked = () => {
-    commitRows(rows.filter((r) => !checked.has(r.id)));
+    commitRows(rows.filter((r) => !selected.has(r.id)));
     updateChecked(new Set());
     setActive(null);
     setAnchor(null);
@@ -371,7 +389,7 @@ export function DataTable({
           sum += v;
         }
       }
-    return `${filled.toLocaleString("en-US")} ${filled === 1 ? "value" : "values"}${numeric ? ` · Sum ${formatNumber(sum)}` : ""}`;
+    return `已选 ${filled.toLocaleString("zh-CN")} 项${numeric ? ` · 合计 ${formatNumber(sum)}` : ""}`;
   })();
 
   // What a row can do – read through a ref, so rows that didn't change skip re-rendering (1,000 rows stay quick)
@@ -379,7 +397,8 @@ export function DataTable({
   api.current = {
     down: (e, r, c, isEditing) => {
       if (isEditing || e.button !== 0) return;
-      if ((e.target as HTMLElement).closest("a")) return;
+      if (columns[c]?.type === "actions") return;
+      if ((e.target as HTMLElement).closest("a, button")) return;
       e.preventDefault();
       gridRef.current?.focus({ preventScroll: true });
       if (editing) finishEdit(true);
@@ -388,12 +407,21 @@ export function DataTable({
     },
     enter: (r, c) => {
       if (!dragging) return;
+      if (columns[c]?.type === "actions") return;
       if (!sel.current.anchor) setAnchor(sel.current.active);
       setActive({ r, c });
     },
-    edit: (r, c) => startEdit({ r, c }),
+    edit: (r, c) => {
+      if (columns[c]?.type === "actions") return;
+      if (!canEdit(c)) {
+        const row = view[r];
+        if (row && onRowDoubleClick) onRowDoubleClick(row.id);
+        return;
+      }
+      startEdit({ r, c });
+    },
     toggle: (id) => {
-      const next = new Set(checked);
+      const next = new Set(selected);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       updateChecked(next);
@@ -411,42 +439,44 @@ export function DataTable({
         {css}
       </style>
       <section className={["ui-dt", className].filter(Boolean).join(" ")} aria-label={title}>
-        <header className="ui-dt__head">
-          {icon && <span className="ui-dt__title-icon">{icon}</span>}
-          <h3 className="ui-dt__title" title={title}>
-            {title}
-          </h3>
-          {editable && (
-            <div className="ui-dt__tools">
-              <button
-                type="button"
-                className="ui-dt__tool"
-                aria-label={`Undo (${mod} Z)`}
-                title={`Undo · ${mod} Z`}
-                disabled={!history.current.past.length}
-                onClick={() => {
-                  undo();
-                  force((n) => n + 1);
-                }}
-              >
-                <UndoIcon />
-              </button>
-              <button
-                type="button"
-                className="ui-dt__tool"
-                aria-label={`Redo (${mod} Shift Z)`}
-                title={`Redo · ${mod} ⇧ Z`}
-                disabled={!history.current.future.length}
-                onClick={() => {
-                  redo();
-                  force((n) => n + 1);
-                }}
-              >
-                <RedoIcon />
-              </button>
-            </div>
-          )}
-        </header>
+        {!hideHeader && (
+          <header className="ui-dt__head">
+            {icon && <span className="ui-dt__title-icon">{icon}</span>}
+            <h3 className="ui-dt__title" title={title}>
+              {title}
+            </h3>
+            {editable && (
+              <div className="ui-dt__tools">
+                <button
+                  type="button"
+                  className="ui-dt__tool"
+                  aria-label={`撤销 (${mod} Z)`}
+                  title={`撤销 · ${mod} Z`}
+                  disabled={!history.current.past.length}
+                  onClick={() => {
+                    undo();
+                    force((n) => n + 1);
+                  }}
+                >
+                  <UndoIcon />
+                </button>
+                <button
+                  type="button"
+                  className="ui-dt__tool"
+                  aria-label={`重做 (${mod} Shift Z)`}
+                  title={`重做 · ${mod} ⇧ Z`}
+                  disabled={!history.current.future.length}
+                  onClick={() => {
+                    redo();
+                    force((n) => n + 1);
+                  }}
+                >
+                  <RedoIcon />
+                </button>
+              </div>
+            )}
+          </header>
+        )}
 
         <div className="ui-dt__card">
           <div className="ui-dt__morph" ref={morphRef}>
@@ -478,30 +508,41 @@ export function DataTable({
                       <Checkbox
                         checked={all}
                         mixed={some}
-                        label="Select all rows"
+                        label="全选当前页记录"
                         onChange={() => updateChecked(all ? new Set() : new Set(view.map((r) => r.id)))}
                       />
                     </th>
                   )}
                   {columns.map((col, c) => {
-                    const dir = sort?.key === col.key ? sort.dir : null;
+                    const isSortable = col.sortable !== false && col.type !== "actions";
+                    const dir = isSortable && sort?.key === col.key ? sort.dir : null;
                     return (
                       <th
                         key={col.key}
                         role="columnheader"
                         aria-sort={dir === "asc" ? "ascending" : dir === "desc" ? "descending" : "none"}
                         data-type={col.type}
+                        data-pinned={col.pinned}
                         data-col-active={(range && c >= range.c1 && c <= range.c2) || undefined}
                       >
-                        <button type="button" className="ui-dt__th" onClick={() => toggleSort(col.key)}>
-                          {col.icon && <span className="ui-dt__col-icon">{col.icon}</span>}
-                          <span className="ui-dt__th-label" title={col.label}>
-                            {col.label}
+                        {isSortable ? (
+                          <button type="button" className="ui-dt__th" onClick={() => toggleSort(col.key)}>
+                            {col.icon && <span className="ui-dt__col-icon">{col.icon}</span>}
+                            <span className="ui-dt__th-label" title={col.label}>
+                              {col.label}
+                            </span>
+                            <span className="ui-dt__sort" data-dir={dir ?? undefined} aria-hidden="true">
+                              <SortIcon />
+                            </span>
+                          </button>
+                        ) : (
+                          <span className="ui-dt__th ui-dt__th--static">
+                            {col.icon && <span className="ui-dt__col-icon">{col.icon}</span>}
+                            <span className="ui-dt__th-label" title={col.label}>
+                              {col.label}
+                            </span>
                           </span>
-                          <span className="ui-dt__sort" data-dir={dir ?? undefined} aria-hidden="true">
-                            <SortIcon />
-                          </span>
-                        </button>
+                        )}
                       </th>
                     );
                   })}
@@ -520,7 +561,7 @@ export function DataTable({
                       tones={tagTones}
                       editable={editable}
                       selectable={selectable}
-                      checked={selectable && checked.has(row.id)}
+                      checked={selectable && selected.has(row.id)}
                       activeC={active?.r === r ? active.c : -1}
                       c1={inRows ? range.c1 : -1}
                       c2={inRows ? range.c2 : -1}
@@ -532,37 +573,39 @@ export function DataTable({
                 })}
               </tbody>
             </table>
-            {view.length === 0 && <p className="ui-dt__empty">No rows yet</p>}
+            {view.length === 0 && <p className="ui-dt__empty">暂无数据</p>}
           </div>
           </div>
         </div>
 
-        <footer className="ui-dt__foot">
-          {checked.size > 0 ? (
-            <div className="ui-dt__bulk" role="status">
-              <span>{checked.size.toLocaleString("en-US")} selected</span>
-              {editable && (
-                <button type="button" className="ui-dt__add ui-dt__add--danger" onClick={deleteChecked}>
-                  <TrashIcon />
-                  Delete
+        {!hideFooter && (
+          <footer className="ui-dt__foot">
+            {checked.size > 0 ? (
+              <div className="ui-dt__bulk" role="status">
+                <span>已选 {checked.size.toLocaleString("zh-CN")} 项</span>
+                {editable && (
+                  <button type="button" className="ui-dt__add ui-dt__add--danger" onClick={deleteChecked}>
+                    <TrashIcon />
+                    删除
+                  </button>
+                )}
+                <button type="button" className="ui-dt__add" onClick={() => updateChecked(new Set())}>
+                  取消选择
                 </button>
-              )}
-              <button type="button" className="ui-dt__add" onClick={() => updateChecked(new Set())}>
-                Clear
+              </div>
+            ) : editable ? (
+              <button type="button" className="ui-dt__add" onClick={addRow}>
+                <PlusIcon />
+                添加行
               </button>
-            </div>
-          ) : editable ? (
-            <button type="button" className="ui-dt__add" onClick={addRow}>
-              <PlusIcon />
-              Add row
-            </button>
-          ) : (
-            <span />
-          )}
-          <span className="ui-dt__summary" aria-live="polite">
-            {summary ?? (editable ? "Double-click a cell to edit" : "")}
-          </span>
-        </footer>
+            ) : (
+              <span />
+            )}
+            <span className="ui-dt__summary" aria-live="polite">
+              {summary ?? (editable ? "双击单元格进行编辑" : "")}
+            </span>
+          </footer>
+        )}
       </section>
     </>
   );
@@ -610,7 +653,7 @@ const Row = memo(function Row({
 }) {
   const titleKey = columns.find((x) => x.type === "title")?.key ?? columns[0].key;
   return (
-    <tr role="row" data-selected={checked || undefined}>
+    <tr role="row" data-row-id={row.id} data-selected={checked || undefined}>
       {selectable && (
         <td className="ui-dt__select" role="gridcell">
           <Checkbox checked={checked} label={`Select ${text(row[titleKey]) || "row"}`} onChange={() => api.current.toggle(row.id)} />
@@ -624,12 +667,13 @@ const Row = memo(function Row({
           <td
             key={col.key}
             role="gridcell"
-            data-cell={`${r}-${c}`}
+            data-cell={col.type === "actions" ? undefined : `${r}-${c}`}
             data-type={col.type}
+            data-pinned={col.pinned}
             data-active={isActive || undefined}
             data-in-range={(inRange && !isActive) || undefined}
             data-editing={isEditing || undefined}
-            aria-selected={inRange}
+            aria-selected={col.type === "actions" ? undefined : inRange}
             aria-readonly={!(editable && col.editable !== false) || undefined}
             onPointerDown={(e) => api.current.down(e, r, c, isEditing)}
             onPointerEnter={() => api.current.enter(r, c)}
@@ -655,6 +699,9 @@ const Row = memo(function Row({
 
 function Value({ column, row, tone }: { column: DataColumn; row: DataRow; tone: Record<string, TagTone> }) {
   const value = row[column.key];
+  if (column.type === "actions") {
+    return <div className="ui-dt__actions">{value}</div>;
+  }
   if (column.type === "title") {
     return (
       <span className="ui-dt__name">
@@ -1074,10 +1121,10 @@ const css = /* css */ `
 .ui-dt__th {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   width: 100%;
   height: 32px;
-  padding: 0 8px;
+  padding: 0 6px;
   border: 0;
   border-radius: calc(var(--aui-radius-sm, 7px) + 1px);
   background: transparent;
@@ -1086,6 +1133,12 @@ const css = /* css */ `
   transition: background-color 140ms ease, color 140ms ease;
 }
 .ui-dt__th:hover { background: var(--ui-dt-th-hover); color: var(--ui-dt-text) !important; }
+.ui-dt__th--static { cursor: default; }
+.ui-dt__th--static:hover { background: transparent; color: inherit !important; }
+.ui-dt__actions { display: flex; align-items: center; justify-content: center; gap: 2px; width: 100%; }
+.ui-dt__table td[data-type="actions"] { padding: 0 6px; cursor: default; overflow: visible; }
+.ui-dt__table th[data-type="actions"] { text-align: center; }
+.ui-dt__table th[data-type="actions"] .ui-dt__th--static { justify-content: center; }
 .ui-dt__th:focus-visible { outline: 2px solid var(--ui-dt-focus); outline-offset: -2px; }
 .ui-dt__th-label { overflow: hidden; text-overflow: ellipsis; }
 .ui-dt__col-icon { display: grid; color: var(--ui-dt-faint); }

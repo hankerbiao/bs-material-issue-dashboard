@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { beijingCalendarToday } from "@/lib/datetime";
 
 /*
  * Date Range Picker – pick a period from presets or two calendars, in a single self-contained file.
@@ -177,7 +178,7 @@ export function DateRangePicker({
 }: DateRangePickerProps) {
   // Invalid dates, an unknown week start or compare mode fall back instead of crashing
   const wso = weekStartsOn === 0 ? 0 : 1;
-  const today = useMemo(() => day(valid(todayProp) ? todayProp : new Date()), [todayProp?.getTime()]); // eslint-disable-line react-hooks/exhaustive-deps
+  const today = useMemo(() => day(valid(todayProp) ? todayProp : beijingCalendarToday()), [todayProp?.getTime()]); // eslint-disable-line react-hooks/exhaustive-deps
   const maxDay = valid(max) ? day(max) : today;
   const minDay = valid(min) && day(min) <= maxDay ? day(min) : undefined;
 

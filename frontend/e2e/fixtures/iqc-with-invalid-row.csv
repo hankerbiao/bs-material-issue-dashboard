@@ -1,0 +1,3 @@
+OXM,检验地点,检验时间,物料类别,物料供应商,原厂料号MPN,物料批号Lot No,物料D/C,来料数量,抽样数量,到货时间,检验结果,缺陷类型,升级MRB（Y/N）,MRB开始时间,MRB结束时间
+畅快算,深圳,2026-12-14,DRAM,Samsung,E2E-FIXTURE-VALID,LOT-E2E-001,,200,20,2026-12-14,Pass,,N,,
+畅快算,深圳,2026-12-14,DRAM,Samsung,E2E-FIXTURE-INVALID,LOT-E2E-002,,not-a-number,20,2026-12-14,Pass,,N,,

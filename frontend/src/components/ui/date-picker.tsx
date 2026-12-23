@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
+import { beijingCalendarToday } from "@/lib/datetime";
 
 /*
  * Date Picker – a single self-contained file.
@@ -158,7 +159,7 @@ export function DatePicker({
   const wso = weekStartsOn != null && weekStartsOn >= 0 && weekStartsOn <= 6 ? Math.floor(weekStartsOn) : localeWeekStart(loc);
 
   const todayTime = valid(todayProp) ? day(todayProp).getTime() : undefined;
-  const today = useMemo(() => (todayTime != null ? new Date(todayTime) : day(new Date())), [todayTime]);
+  const today = useMemo(() => (todayTime != null ? new Date(todayTime) : day(beijingCalendarToday())), [todayTime]);
   const minDay = valid(min) ? day(min) : undefined;
   const maxDay = valid(max) && (!minDay || day(max) >= minDay) ? day(max) : undefined;
   const blocked = (d: Date) => (!!minDay && d < minDay) || (!!maxDay && d > maxDay) || !!isDateDisabled?.(d);

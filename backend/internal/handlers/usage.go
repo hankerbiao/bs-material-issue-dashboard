@@ -13,8 +13,6 @@ import (
 
 var usagePageOrder = []string{
 	"dashboard",
-	"push",
-	"docs",
 	"settings.users",
 	"settings.security",
 	"settings.about",
@@ -22,9 +20,7 @@ var usagePageOrder = []string{
 }
 
 var usagePageLabels = map[string]string{
-	"dashboard":         "问题单看板",
-	"push":              "推送中心",
-	"docs":              "接入文档",
+	"dashboard":         "来料检验看板",
 	"settings.users":    "账号与权限",
 	"settings.security": "安全与密码",
 	"settings.about":    "系统信息",
@@ -94,7 +90,7 @@ func (h *Handler) TrackPageView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	visitedAt := time.Now().Format("2006-01-02 15:04:05")
+	visitedAt := time.Now().UTC().Format("2006-01-02 15:04:05")
 	if _, err := h.DB.Exec(
 		`INSERT INTO user_page_views (user_id, page_key, visited_at) VALUES (?, ?, ?)`,
 		claims.UserID, req.PageKey, visitedAt,
@@ -115,7 +111,7 @@ func (h *Handler) GetOperationsUsage(w http.ResponseWriter, r *http.Request) {
 		}
 		days = parsed
 	}
-	from := time.Now().AddDate(0, 0, -days).Format("2006-01-02 15:04:05")
+	from := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02 15:04:05")
 
 	usage := usageSummary{
 		PeriodDays:   days,

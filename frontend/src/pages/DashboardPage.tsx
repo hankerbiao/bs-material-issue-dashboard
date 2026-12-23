@@ -1,15 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/api/client";
+import type { DashboardProps } from "@/dashboards/registry";
 import {
-  IMPACT_OPTIONS,
-  ISSUE_COLUMNS,
-  PUSH_STATUS_LABELS,
-  PUSH_STATUS_OPTIONS,
-  SEVERITY_OPTIONS,
-  SOURCE_OPTIONS,
-  type Issue,
-  type IssueStats,
-  type PushPreviewMode,
+  DEFECT_TYPE_OPTIONS,
+  ESCALATE_MRB_OPTIONS,
+  INSPECTION_COLUMNS,
+  MATERIAL_CATEGORY_OPTIONS,
+  type Inspection,
+  type InspectionStats,
 } from "@/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,6 +15,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { DataTable, type DataColumn, type DataRow, type TagTone } from "@/components/ui/data-table";
 import { DateRangePicker, type DateRange, type RangePreset } from "@/components/ui/date-range-picker";
 import { AlertDialog } from "@/components/ui/dialog";
+import { DropdownMenu } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/ui/empty-state";
 import { FilterMenu, type FilterGroup, type FilterValue } from "@/components/ui/filter-menu";
 import { IconButton } from "@/components/ui/icon-button";
@@ -24,7 +23,9 @@ import { Pagination } from "@/components/ui/pagination";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TextField } from "@/components/ui/text-field";
+import { Tooltip } from "@/components/ui/tooltip";
 import {
+  CheckCircleIcon,
   CopyIcon,
   DownloadIcon,
   EditIcon,
@@ -32,59 +33,49 @@ import {
   PlusIcon,
   RefreshIcon,
   SearchIcon,
-  SendIcon,
   TableIcon,
   TrashIcon,
 } from "@/components/Icons";
 import { ImportExcelDialog } from "@/components/ImportExcelDialog";
-import { IssueDetailDialog } from "@/components/IssueDetailDialog";
-import { IssueFormDialog } from "@/components/IssueFormDialog";
-import { PushDataDialog } from "@/components/PushDataDialog";
+import { InspectionDetailDialog } from "@/components/InspectionDetailDialog";
+import { InspectionFormDialog } from "@/components/InspectionFormDialog";
 import { useToast } from "@/components/Toast";
 
 const TAG_TONES: Record<string, TagTone> = {
-  严重: "pink",
-  主要: "amber",
-  次要: "blue",
-  IQC: "blue",
-  产测: "violet",
-  DOA: "amber",
-  部件供应商主动同步: "gray",
-  已结案: "green",
-  处理中: "blue",
-  是: "pink",
-  待评估: "amber",
-  否: "green",
-  已推送: "green",
-  未推送: "gray",
-  有更新: "amber",
-  推送失败: "pink",
+  Pass: "green",
+  Fail: "pink",
+  Y: "amber",
+  N: "gray",
+  外观不良: "amber",
+  组装或结构不良: "amber",
+  尺寸不良: "amber",
+  功能不良: "pink",
+  混错料: "pink",
+  包装不良: "blue",
+  标签或条码不良: "blue",
+  "D/C超期": "violet",
+  材料资讯异常: "violet",
+  禁用物料: "pink",
 };
 
 const FILTER_GROUPS: FilterGroup[] = [
   {
-    id: "source",
-    label: "问题来源",
-    chipPrefix: "来源：",
-    options: SOURCE_OPTIONS.map((o) => ({ id: o.value, label: o.label })),
+    id: "material_category",
+    label: "物料类别",
+    chipPrefix: "类别：",
+    options: MATERIAL_CATEGORY_OPTIONS.map((o) => ({ id: o.value, label: o.label })),
   },
   {
-    id: "severity",
-    label: "严重度",
-    chipPrefix: "严重度：",
-    options: SEVERITY_OPTIONS.map((o) => ({ id: o.value, label: o.label })),
+    id: "defect_type",
+    label: "缺陷类型",
+    chipPrefix: "缺陷：",
+    options: DEFECT_TYPE_OPTIONS.map((o) => ({ id: o.value, label: o.label })),
   },
   {
-    id: "impact_delivery",
-    label: "是否影响交付",
-    chipPrefix: "交付：",
-    options: IMPACT_OPTIONS.map((o) => ({ id: o.value, label: o.label })),
-  },
-  {
-    id: "push_status",
-    label: "推送状态",
-    chipPrefix: "推送：",
-    options: PUSH_STATUS_OPTIONS.map((o) => ({ id: o.value, label: o.label })),
+    id: "escalate_mrb",
+    label: "升级MRB（Y/N）",
+    chipPrefix: "MRB：",
+    options: ESCALATE_MRB_OPTIONS.map((o) => ({ id: o.value, label: o.label })),
   },
 ];
 
@@ -130,15 +121,11 @@ const DATE_PRESETS: RangePreset[] = [
   },
 ];
 
-export function DashboardPage({
-  onNavigate,
-}: {
-  onNavigate?: (tab: "dashboard" | "push" | "docs") => void;
-}) {
+export function DashboardPage({ initialPreset, onPresetConsumed }: DashboardProps) {
   const toast = useToast();
 
-  const [stats, setStats] = useState<IssueStats | null>(null);
-  const [items, setItems] = useState<Issue[]>([]);
+  const [stats, setStats] = useState<InspectionStats | null>(null);
+  const [items, setItems] = useState<Inspection[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -151,37 +138,52 @@ export function DashboardPage({
   const [filters, setFilters] = useState<FilterValue>({});
   const [filterOpen, setFilterOpen] = useState(false);
   const filterWrapRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   const [dateRange, setDateRange] = useState<DateRange | null>(null);
   const [dateOpen, setDateOpen] = useState(false);
   const dateWrapRef = useRef<HTMLDivElement>(null);
-  const [status, setStatus] = useState("all");
+  const [resultFilter, setResultFilter] = useState("all");
   const [viewMode, setViewMode] = useState<"compact" | "full">("compact");
-  const [editMode, setEditMode] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
 
   // Dialogs
   const [formOpen, setFormOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
-  const [editingIssue, setEditingIssue] = useState<Issue | null>(null);
-  const [duplicateFrom, setDuplicateFrom] = useState<Issue | null>(null);
-  const [detailIssue, setDetailIssue] = useState<Issue | null>(null);
-  const [deletingIssues, setDeletingIssues] = useState<Issue[]>([]);
-  const [pushOpen, setPushOpen] = useState(false);
-  const [pushInitialIds, setPushInitialIds] = useState<number[]>([]);
-  const [pushInitialMode, setPushInitialMode] = useState<PushPreviewMode | undefined>(undefined);
+  const [editingRecord, setEditingRecord] = useState<Inspection | null>(null);
+  const [duplicateFrom, setDuplicateFrom] = useState<Inspection | null>(null);
+  const [detailRecord, setDetailRecord] = useState<Inspection | null>(null);
+  const [deletingRecords, setDeletingRecords] = useState<Inspection[]>([]);
 
-  const source = filters.source?.[0] ?? "all";
-  const severity = filters.severity?.[0] ?? "all";
-  const impact = filters.impact_delivery?.[0] ?? "all";
-  const pushStatus = filters.push_status?.[0] ?? "all";
+  // Consume navigation preset from workbench home
+  useEffect(() => {
+    if (!initialPreset) return;
+    if (initialPreset.resultFilter) {
+      setResultFilter(initialPreset.resultFilter);
+      setPage(1);
+    }
+    if (initialPreset.escalateMrb === "Y") {
+      setFilters((prev) => ({ ...prev, escalate_mrb: ["Y"] }));
+      setPage(1);
+    }
+    if (initialPreset.openCreate) {
+      setEditingRecord(null);
+      setDuplicateFrom(null);
+      setFormOpen(true);
+    }
+    onPresetConsumed?.();
+  }, [initialPreset, onPresetConsumed]);
+
+  const materialCategory = filters.material_category?.[0] ?? "all";
+  const defectType = filters.defect_type?.[0] ?? "all";
+  const escalateMRB = filters.escalate_mrb?.[0] ?? "all";
   const dateFrom = dateRange ? fmtYMD(dateRange.start) : "";
   const dateTo = dateRange ? fmtYMD(dateRange.end) : "";
 
   const activeFilterCount =
-    (filters.source?.length ?? 0) +
-    (filters.severity?.length ?? 0) +
-    (filters.impact_delivery?.length ?? 0) +
-    (filters.push_status?.length ?? 0);
+    (filters.material_category?.length ?? 0) +
+    (filters.defect_type?.length ?? 0) +
+    (filters.escalate_mrb?.length ?? 0);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -191,7 +193,41 @@ export function DashboardPage({
     return () => window.clearTimeout(timer);
   }, [q]);
 
-  // Close filter / date popovers when clicking outside
+  // Keyboard shortcuts: '/' focuses search, 'Escape' closes popovers
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (filterOpen) setFilterOpen(false);
+        if (dateOpen) setDateOpen(false);
+        return;
+      }
+      if (
+        e.key === "/" &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !formOpen &&
+        !importOpen &&
+        !detailRecord &&
+        deletingRecords.length === 0
+      ) {
+        const target = e.target as HTMLElement | null;
+        const isInput =
+          target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.tagName === "SELECT" ||
+            target.isContentEditable);
+        if (!isInput) {
+          e.preventDefault();
+          searchInputRef.current?.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [filterOpen, dateOpen, formOpen, importOpen, detailRecord, deletingRecords.length]);
+
   useEffect(() => {
     if (!filterOpen && !dateOpen) return;
     const onDown = (e: MouseEvent) => {
@@ -215,16 +251,15 @@ export function DashboardPage({
     }
   }, []);
 
-  const loadIssues = useCallback(async () => {
+  const loadInspections = useCallback(async () => {
     setLoading(true);
     try {
-      const listRes = await api.listIssues({
+      const listRes = await api.listInspections({
         q: debouncedQ,
-        source,
-        severity,
-        impact_delivery: impact,
-        status,
-        push_status: pushStatus,
+        material_category: materialCategory,
+        inspection_result: resultFilter,
+        defect_type: defectType,
+        escalate_mrb: escalateMRB,
         date_from: dateFrom,
         date_to: dateTo,
         page,
@@ -234,19 +269,19 @@ export function DashboardPage({
       setTotal(listRes.total);
       setSelectedIds([]);
     } catch (err) {
-      toast.push("error", "加载问题单失败", err instanceof Error ? err.message : undefined);
+      toast.push("error", "加载检验记录失败", err instanceof Error ? err.message : undefined);
     } finally {
       setLoading(false);
     }
-  }, [debouncedQ, source, severity, impact, status, pushStatus, dateFrom, dateTo, page, pageSize, toast]);
+  }, [debouncedQ, materialCategory, resultFilter, defectType, escalateMRB, dateFrom, dateTo, page, pageSize, toast]);
 
   const loadData = useCallback(async () => {
-    await Promise.all([loadIssues(), loadStats()]);
-  }, [loadIssues, loadStats]);
+    await Promise.all([loadInspections(), loadStats()]);
+  }, [loadInspections, loadStats]);
 
   useEffect(() => {
-    loadIssues();
-  }, [loadIssues]);
+    loadInspections();
+  }, [loadInspections]);
 
   useEffect(() => {
     loadStats();
@@ -255,10 +290,10 @@ export function DashboardPage({
   const handleExport = useCallback(() => {
     const url = api.getExportUrl({
       q: debouncedQ,
-      source,
-      severity,
-      impact_delivery: impact,
-      status,
+      material_category: materialCategory,
+      inspection_result: resultFilter,
+      defect_type: defectType,
+      escalate_mrb: escalateMRB,
       date_from: dateFrom,
       date_to: dateTo,
     });
@@ -270,84 +305,83 @@ export function DashboardPage({
     document.body.removeChild(a);
     toast.push(
       "info",
-      "正在导出 Excel 表格",
-      dateFrom && dateTo ? `已按日期范围 ${dateFrom} ~ ${dateTo} 导出` : "已生成包含全部 26 个标准字段的 .xlsx 文件"
+      "正在导出标准 Excel 文档",
+      dateFrom && dateTo
+        ? `已按检验时间 ${dateFrom} ~ ${dateTo} 导出标准 16 列 .xlsx`
+        : "已按参考文档格式生成标准 16 列 .xlsx 文件"
     );
-  }, [debouncedQ, source, severity, impact, status, dateFrom, dateTo, toast]);
+  }, [debouncedQ, materialCategory, resultFilter, defectType, escalateMRB, dateFrom, dateTo, toast]);
+
+  const handleDownloadTemplate = useCallback(() => {
+    const a = document.createElement("a");
+    a.href = api.getTemplateUrl();
+    a.download = "";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    toast.push("info", "正在下载 16 列标准导入模板 (.xlsx)");
+  }, [toast]);
 
   const resetFilters = useCallback(() => {
     setQ("");
     setDebouncedQ("");
     setFilters({});
     setDateRange(null);
-    setStatus("all");
+    setResultFilter("all");
     setPage(1);
   }, []);
 
-  // Listen to global ⌘K CommandMenu actions
-  useEffect(() => {
-    const onCmd = (ev: Event) => {
-      const id = (ev as CustomEvent<string>).detail;
-      if (id === "new-issue") {
-        setEditingIssue(null);
-        setDuplicateFrom(null);
-        setFormOpen(true);
-      } else if (id === "import-excel") {
-        setImportOpen(true);
-      } else if (id === "export-excel") {
-        handleExport();
-      } else if (id === "push-data") {
-        setPushInitialIds([]);
-        setPushInitialMode(undefined);
-        setPushOpen(true);
-      } else if (id === "filter-severe") {
-        setFilters((prev) => ({ ...prev, severity: ["严重"] }));
-        setPage(1);
-      } else if (id === "filter-impact") {
-        setFilters((prev) => ({ ...prev, impact_delivery: ["是"] }));
-        setPage(1);
-      } else if (id === "filter-open") {
-        setStatus("处理中");
-        setPage(1);
-      } else if (id === "toggle-cols") {
-        setViewMode((v) => (v === "compact" ? "full" : "compact"));
-      } else if (id === "reset-filters") {
-        resetFilters();
-      }
-    };
-    window.addEventListener("bs:cmd", onCmd);
-    return () => window.removeEventListener("bs:cmd", onCmd);
-  }, [handleExport, resetFilters]);
+  const openCreate = useCallback(() => {
+    setEditingRecord(null);
+    setDuplicateFrom(null);
+    setFormOpen(true);
+  }, []);
+
+  const openEdit = useCallback((it: Inspection) => {
+    setDuplicateFrom(null);
+    setEditingRecord(it);
+    setFormOpen(true);
+  }, []);
+
+  const openDuplicate = useCallback((it: Inspection) => {
+    setEditingRecord(null);
+    setDuplicateFrom(it);
+    setFormOpen(true);
+  }, []);
 
   const visibleColumns = useMemo(
-    () => (viewMode === "full" ? ISSUE_COLUMNS : ISSUE_COLUMNS.filter((c) => c.compact)),
+    () => (viewMode === "full" ? INSPECTION_COLUMNS : INSPECTION_COLUMNS.filter((c) => c.compact)),
     [viewMode]
   );
 
   const dataColumns: DataColumn[] = useMemo(() => {
     const cols: DataColumn[] = visibleColumns.map((col) => {
       let type: DataColumn["type"] = "text";
-      if (col.key === "source" || col.key === "severity" || col.key === "impact_delivery") type = "tag";
+      if (
+        col.key === "inspection_result" ||
+        col.key === "defect_type" ||
+        col.key === "escalate_mrb"
+      ) {
+        type = "tag";
+      } else if (col.key === "incoming_qty" || col.key === "sample_qty") {
+        type = "number";
+      }
       return {
         key: String(col.key),
-        label: col.required ? `${col.label} *` : col.label,
+        label: col.label,
         type,
-        width: col.key === "issue_no" ? "172px" : col.width ? `${col.width}px` : undefined,
+        width: col.width ? `${col.width}px` : undefined,
         editable: false,
       };
     });
+
     cols.push({
-      key: "status",
-      label: "单据状态",
-      type: "tag",
-      width: "96px",
-      editable: false,
-    });
-    cols.push({
-      key: "push_status_label",
-      label: "推送状态",
-      type: "tag",
-      width: "96px",
+      key: "_actions",
+      label: "操作",
+      type: "actions",
+      width: "152px",
+      pinned: "right",
+      sortable: false,
       editable: false,
     });
     return cols;
@@ -356,80 +390,157 @@ export function DashboardPage({
   const dataRows: DataRow[] = useMemo(
     () =>
       items.map((it) => {
-        const row: DataRow = {
-          id: String(it.id),
-          status: it.status,
-          push_status_label: PUSH_STATUS_LABELS[it.push_status ?? "unpushed"],
-        };
-        for (const col of ISSUE_COLUMNS) {
-          row[String(col.key)] = String(it[col.key] ?? "");
+        const row: DataRow = { id: String(it.id) };
+        for (const col of INSPECTION_COLUMNS) {
+          if (col.key === "incoming_qty" || col.key === "sample_qty") {
+            row[String(col.key)] = it[col.key];
+          } else {
+            row[String(col.key)] = String(it[col.key] ?? "");
+          }
         }
+        row._actions = (
+          <div className="row-actions" onClick={(e) => e.stopPropagation()}>
+            <Tooltip content="查看详情">
+              <IconButton
+                icon={<EyeIcon size={14} />}
+                label="查看详情"
+                variant="ghost"
+                size="sm"
+                onClick={() => setDetailRecord(it)}
+              />
+            </Tooltip>
+            <Tooltip content="编辑记录">
+              <IconButton
+                icon={<EditIcon size={14} />}
+                label="编辑记录"
+                variant="ghost"
+                size="sm"
+                onClick={() => openEdit(it)}
+              />
+            </Tooltip>
+            <Tooltip content="复制新建">
+              <IconButton
+                icon={<CopyIcon size={14} />}
+                label="复制新建"
+                variant="ghost"
+                size="sm"
+                onClick={() => openDuplicate(it)}
+              />
+            </Tooltip>
+            <Tooltip content="删除记录">
+              <IconButton
+                icon={<TrashIcon size={14} />}
+                label="删除记录"
+                variant="ghost"
+                size="sm"
+                className="row-action-danger"
+                onClick={() => setDeletingRecords([it])}
+              />
+            </Tooltip>
+          </div>
+        );
         return row;
       }),
-    [items]
+    [items, openEdit, openDuplicate]
   );
 
-  const selectedIssues = useMemo(
+  const selectedRecords = useMemo(
     () => items.filter((it) => selectedIds.includes(String(it.id))),
     [items, selectedIds]
   );
-  const singleSelected = selectedIssues.length === 1 ? selectedIssues[0] : null;
+  const singleSelected = selectedRecords.length === 1 ? selectedRecords[0] : null;
 
-  const hasActiveFilter = Boolean(
-    debouncedQ || activeFilterCount > 0 || status !== "all" || dateRange !== null
-  );
+  const activeChips = useMemo(() => {
+    const chips: { key: string; label: string; onRemove: () => void }[] = [];
+    if (debouncedQ) {
+      chips.push({
+        key: "q",
+        label: `关键词：${debouncedQ}`,
+        onRemove: () => {
+          setQ("");
+          setDebouncedQ("");
+          setPage(1);
+        },
+      });
+    }
+    if (resultFilter !== "all") {
+      chips.push({
+        key: "result",
+        label: `检验结果：${resultFilter}`,
+        onRemove: () => {
+          setResultFilter("all");
+          setPage(1);
+        },
+      });
+    }
+    if (materialCategory !== "all") {
+      chips.push({
+        key: "category",
+        label: `物料类别：${materialCategory}`,
+        onRemove: () => {
+          setFilters((prev) => ({ ...prev, material_category: [] }));
+          setPage(1);
+        },
+      });
+    }
+    if (defectType !== "all") {
+      chips.push({
+        key: "defect",
+        label: `缺陷类型：${defectType}`,
+        onRemove: () => {
+          setFilters((prev) => ({ ...prev, defect_type: [] }));
+          setPage(1);
+        },
+      });
+    }
+    if (escalateMRB !== "all") {
+      chips.push({
+        key: "mrb",
+        label: `升级 MRB：${escalateMRB === "Y" ? "是 (Y)" : "否 (N)"}`,
+        onRemove: () => {
+          setFilters((prev) => ({ ...prev, escalate_mrb: [] }));
+          setPage(1);
+        },
+      });
+    }
+    if (dateRange) {
+      chips.push({
+        key: "date",
+        label: `检验时间：${dateFrom} ~ ${dateTo}`,
+        onRemove: () => {
+          setDateRange(null);
+          setPage(1);
+        },
+      });
+    }
+    return chips;
+  }, [debouncedQ, resultFilter, materialCategory, defectType, escalateMRB, dateRange, dateFrom, dateTo]);
 
-  function openCreate() {
-    setEditingIssue(null);
-    setDuplicateFrom(null);
-    setFormOpen(true);
-  }
-
-  function openEdit(it: Issue) {
-    setDuplicateFrom(null);
-    setEditingIssue(it);
-    setFormOpen(true);
-  }
-
-  function openDuplicate(it: Issue) {
-    setEditingIssue(null);
-    setDuplicateFrom(it);
-    setFormOpen(true);
-  }
+  const hasActiveFilter = activeChips.length > 0;
 
   async function confirmDelete() {
-    if (!deletingIssues.length) return;
+    if (!deletingRecords.length) return;
     try {
       await Promise.all(
-        deletingIssues.filter((i) => i.id).map((i) => api.deleteIssue(i.id!))
+        deletingRecords.filter((i) => i.id).map((i) => api.deleteInspection(i.id!))
       );
       toast.push(
         "success",
-        deletingIssues.length === 1 ? "已删除问题单" : `已批量删除 ${deletingIssues.length} 条问题单`,
-        deletingIssues.map((i) => i.issue_no).join("、")
+        deletingRecords.length === 1 ? "已删除检验记录" : `已批量删除 ${deletingRecords.length} 条检验记录`,
+        deletingRecords.map((i) => `#${i.id} ${i.mpn}`).join("、")
       );
-      setDeletingIssues([]);
+      setDeletingRecords([]);
       loadData();
     } catch (err) {
       toast.push("error", "删除失败", err instanceof Error ? err.message : undefined);
     }
   }
 
-  function handleDownloadTemplate() {
-    const a = document.createElement("a");
-    a.href = api.getTemplateUrl();
-    a.download = "";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    toast.push("info", "正在下载 26 列标准导入模板 (.xlsx)");
-  }
+  const passRate = stats && stats.total > 0 ? Math.round((stats.pass_count / stats.total) * 100) : 0;
+  const tableKey = `${viewMode}-${batchMode ? "batch" : "view"}-${page}-${pageSize}-${items.map((i) => `${i.id}:${i.updated_at}`).join("|")}`;
 
-  const closeRate = stats && stats.total > 0 ? Math.round((stats.closed_count / stats.total) * 100) : 0;
-  const tableKey = `${viewMode}-${editMode ? "edit" : "view"}-${page}-${pageSize}-${items.map((i) => `${i.id}:${i.updated_at}`).join("|")}`;
-
-  function toggleEditMode() {
-    setEditMode((prev) => {
+  function toggleBatchMode() {
+    setBatchMode((prev) => {
       if (prev) setSelectedIds([]);
       return !prev;
     });
@@ -437,155 +548,150 @@ export function DashboardPage({
 
   return (
     <div className="page-container page-container--compact anim-fade-up">
-      {/* Compact Inline KPI Strip + Primary Actions */}
+      {/* KPI Strip + Primary Actions */}
       <header className="page-header page-header--compact">
         <div className="header-left-cluster">
-          <div className="metric-strip" role="region" aria-label="关键统计">
-              <button
-                type="button"
-                className="metric-pill"
-                data-active={!hasActiveFilter || undefined}
-                onClick={resetFilters}
-                title="点击查看全部问题单"
-              >
-                <span className="metric-pill-label">全部</span>
-                <strong className="metric-pill-val">{stats ? stats.total : "—"}</strong>
-                <span className="metric-pill-sub">结案 {closeRate}%</span>
-              </button>
+          <div className="metric-strip" role="region" aria-label="关键统计与快速筛选">
+            <button
+              type="button"
+              className="metric-pill"
+              data-active={!hasActiveFilter || undefined}
+              aria-pressed={!hasActiveFilter}
+              onClick={resetFilters}
+              title="点击查看全部检验记录"
+            >
+              <span className="metric-pill-label">全部记录</span>
+              <strong className="metric-pill-val">{stats ? stats.total.toLocaleString("zh-CN") : "—"}</strong>
+              <span className="metric-pill-sub">良率 {passRate}%</span>
+            </button>
 
-              <button
-                type="button"
-                className="metric-pill metric-pill--info"
-                data-active={status === "处理中" || undefined}
-                onClick={() => {
-                  setStatus(status === "处理中" ? "all" : "处理中");
-                  setPage(1);
-                }}
-                title="点击筛选处理中单据"
-              >
-                <span className="tone-dot tone-dot--info" />
-                <span className="metric-pill-label">处理中</span>
-                <strong className="metric-pill-val">{stats ? stats.open_count : "—"}</strong>
-              </button>
+            <button
+              type="button"
+              className="metric-pill metric-pill--success"
+              data-active={resultFilter === "Pass" || undefined}
+              aria-pressed={resultFilter === "Pass"}
+              onClick={() => {
+                setResultFilter(resultFilter === "Pass" ? "all" : "Pass");
+                setPage(1);
+              }}
+              title="点击筛选检验通过（Pass）记录"
+            >
+              <span className="tone-dot tone-dot--success" />
+              <span className="metric-pill-label">Pass</span>
+              <strong className="metric-pill-val">{stats ? stats.pass_count.toLocaleString("zh-CN") : "—"}</strong>
+            </button>
 
-              <button
-                type="button"
-                className="metric-pill metric-pill--danger"
-                data-active={severity === "严重" || undefined}
-                onClick={() => {
-                  setFilters((prev) => ({
-                    ...prev,
-                    severity: prev.severity?.[0] === "严重" ? [] : ["严重"],
-                  }));
-                  setPage(1);
-                }}
-                title="点击筛选严重级别异常"
-              >
-                <span className="tone-dot tone-dot--danger" />
-                <span className="metric-pill-label">严重</span>
-                <strong className="metric-pill-val">{stats ? stats.severe_count : "—"}</strong>
-              </button>
+            <button
+              type="button"
+              className="metric-pill metric-pill--danger"
+              data-active={resultFilter === "Fail" || undefined}
+              aria-pressed={resultFilter === "Fail"}
+              onClick={() => {
+                setResultFilter(resultFilter === "Fail" ? "all" : "Fail");
+                setPage(1);
+              }}
+              title="点击筛选检验不通过（Fail）记录"
+            >
+              <span className="tone-dot tone-dot--danger" />
+              <span className="metric-pill-label">Fail</span>
+              <strong className="metric-pill-val">{stats ? stats.fail_count.toLocaleString("zh-CN") : "—"}</strong>
+            </button>
 
-              <button
-                type="button"
-                className="metric-pill metric-pill--warn"
-                data-active={impact === "是" || undefined}
-                onClick={() => {
-                  setFilters((prev) => ({
-                    ...prev,
-                    impact_delivery: prev.impact_delivery?.[0] === "是" ? [] : ["是"],
-                  }));
-                  setPage(1);
-                }}
-                title="点击筛选影响交付问题"
-              >
-                <span className="tone-dot tone-dot--warning" />
-                <span className="metric-pill-label">影响交付</span>
-                <strong className="metric-pill-val">{stats ? stats.impact_count : "—"}</strong>
-              </button>
-
-              <button
-                type="button"
-                className="metric-pill metric-pill--push"
-                data-active={pushStatus === "pending" || undefined}
-                onClick={() => {
-                  setFilters((prev) => ({
-                    ...prev,
-                    push_status: prev.push_status?.[0] === "pending" ? [] : ["pending"],
-                  }));
-                  setPage(1);
-                }}
-                title="点击筛选待推送单据（未推送 / 有更新 / 失败）"
-              >
-                <span className="tone-dot tone-dot--purple" />
-                <span className="metric-pill-label">待推送</span>
-                <strong className="metric-pill-val">{stats ? stats.pending_push_count : "—"}</strong>
-              </button>
+            <button
+              type="button"
+              className="metric-pill metric-pill--warn"
+              data-active={escalateMRB === "Y" || undefined}
+              aria-pressed={escalateMRB === "Y"}
+              onClick={() => {
+                setFilters((prev) => ({
+                  ...prev,
+                  escalate_mrb: prev.escalate_mrb?.[0] === "Y" ? [] : ["Y"],
+                }));
+                setPage(1);
+              }}
+              title="点击筛选升级 MRB 记录"
+            >
+              <span className="tone-dot tone-dot--warning" />
+              <span className="metric-pill-label">升级 MRB</span>
+              <strong className="metric-pill-val">{stats ? stats.mrb_count.toLocaleString("zh-CN") : "—"}</strong>
+              {stats && stats.mrb_open_count > 0 && (
+                <span className="metric-pill-sub metric-pill-sub--warn">进行中 {stats.mrb_open_count}</span>
+              )}
+            </button>
           </div>
         </div>
 
         <div className="page-actions">
-          <Button variant="ghost" size="sm" icon={<DownloadIcon />} onClick={handleDownloadTemplate}>
-            下载模板
-          </Button>
-          <Button variant="secondary" size="sm" onClick={() => setImportOpen(true)}>
-            导入 Excel
-          </Button>
+          <DropdownMenu
+            align="end"
+            width={200}
+            trigger={({ triggerProps }) => (
+              <Button variant="secondary" size="sm" icon={<DownloadIcon size={14} />} {...triggerProps}>
+                Excel 导入导出
+              </Button>
+            )}
+            items={[
+              {
+                label: "批量导入 Excel (.xlsx)",
+                icon: <PlusIcon size={14} />,
+                onSelect: () => setImportOpen(true),
+              },
+              {
+                label: hasActiveFilter ? "导出当前筛选结果" : "导出全部标准 16 列",
+                icon: <DownloadIcon size={14} />,
+                onSelect: handleExport,
+              },
+              {
+                label: "下载 16 列标准模板",
+                icon: <TableIcon size={14} />,
+                divider: true,
+                onSelect: handleDownloadTemplate,
+              },
+            ]}
+          />
+
           <Button
-            variant={editMode ? "primary" : "secondary"}
+            variant={batchMode ? "primary" : "secondary"}
             size="sm"
-            icon={<EditIcon size={14} />}
-            onClick={toggleEditMode}
+            icon={<CheckCircleIcon size={14} />}
+            onClick={toggleBatchMode}
           >
-            {editMode ? "退出编辑" : "编辑模式"}
+            {batchMode ? "完成批量选择" : "批量选择"}
           </Button>
-          {editMode && (
-            <Button
-              variant="secondary"
-              size="sm"
-              icon={<SendIcon size={14} />}
-              onClick={() => {
-                const ids = selectedIssues.map((i) => i.id!).filter(Boolean);
-                setPushInitialIds(ids);
-                setPushInitialMode(ids.length > 0 ? "selected" : "pending");
-                setPushOpen(true);
-              }}
-            >
-              推送数据
-              {stats && stats.pending_push_count > 0 && (
-                <Badge tone="purple" count={stats.pending_push_count} />
-              )}
-            </Button>
-          )}
-          <Button variant="primary" size="sm" icon={<PlusIcon />} onClick={openCreate}>
-            新建问题单
+
+          <Button variant="primary" size="sm" icon={<PlusIcon size={15} />} onClick={openCreate}>
+            新建检验记录
           </Button>
         </div>
       </header>
 
-      {/* Filter Toolbar + Official AffectUI DataTable */}
+      {/* Filter Toolbar + DataTable */}
       <Card className="table-card table-card--fill">
         <CardContent className="table-card-body">
           <div className="toolbar">
             <div className="toolbar-left">
               <TextField
+                ref={searchInputRef}
                 className="toolbar-search"
                 size="sm"
                 prefix={<SearchIcon size={15} />}
-                placeholder="搜索单号、标题、部件PN、供应商、项目或不良现象..."
+                suffix={!q ? <kbd className="search-kbd-hint">/</kbd> : undefined}
+                placeholder="搜索 OXM、检验地点、物料类别、供应商、MPN、Lot No 或 D/C..."
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
                 clearable
               />
 
-              {/* Official AffectUI FilterMenu Popover */}
               <div className="filter-popover-wrap" ref={filterWrapRef}>
                 <Button
-                  variant="secondary"
+                  variant={activeFilterCount > 0 ? "primary" : "secondary"}
                   size="sm"
-                  onClick={() => setFilterOpen((o) => !o)}
+                  onClick={() => {
+                    setDateOpen(false);
+                    setFilterOpen((o) => !o);
+                  }}
                 >
-                  筛选条件
+                  组合筛选
                   {activeFilterCount > 0 && (
                     <Badge tone="info" count={activeFilterCount} />
                   )}
@@ -593,12 +699,11 @@ export function DashboardPage({
                 {filterOpen && (
                   <div className="filter-popover-panel">
                     <FilterMenu
-                      title="组合筛选（来源 / 严重度 / 交付）"
+                      title="组合筛选（物料类别 / 缺陷类型 / MRB）"
                       groups={FILTER_GROUPS}
-                      defaultOpen={["source", "severity"]}
+                      defaultOpen={["defect_type", "escalate_mrb"]}
                       value={filters}
                       onChange={(next) => {
-                        // Keep latest picked value per group for clean single-value backend filter
                         const normalized: FilterValue = {};
                         for (const k of Object.keys(next)) {
                           const arr = next[k];
@@ -614,30 +719,17 @@ export function DashboardPage({
                 )}
               </div>
 
-              {/* Official AffectUI DateRangePicker Popover */}
               <div className="filter-popover-wrap" ref={dateWrapRef}>
-                <div className="date-range-host">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setDateOpen((o) => !o)}
-                  >
-                    {dateRange ? `${dateFrom} ~ ${dateTo}` : "发生日期"}
-                  </Button>
-                  {dateRange && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setDateRange(null);
-                        setDateOpen(false);
-                        setPage(1);
-                      }}
-                    >
-                      清除
-                    </Button>
-                  )}
-                </div>
+                <Button
+                  variant={dateRange ? "primary" : "secondary"}
+                  size="sm"
+                  onClick={() => {
+                    setFilterOpen(false);
+                    setDateOpen((o) => !o);
+                  }}
+                >
+                  {dateRange ? `${dateFrom} ~ ${dateTo}` : "检验时间范围"}
+                </Button>
                 {dateOpen && (
                   <div className="filter-popover-panel date-popover-panel">
                     <DateRangePicker
@@ -655,59 +747,60 @@ export function DashboardPage({
                   </div>
                 )}
               </div>
-
-              {hasActiveFilter && (
-                <Button variant="ghost" size="sm" onClick={resetFilters}>
-                  重置
-                </Button>
-              )}
             </div>
 
             <div className="toolbar-right">
               <SegmentedControl
                 size="sm"
-                value={status}
-                onChange={(v) => {
-                  setStatus(v);
-                  setPage(1);
-                }}
-                options={[
-                  { value: "all", label: "全部" },
-                  { value: "处理中", label: "处理中" },
-                  { value: "已结案", label: "已结案" },
-                ]}
-              />
-
-              <SegmentedControl
-                size="sm"
                 value={viewMode}
                 onChange={(v) => setViewMode(v as "compact" | "full")}
                 options={[
-                  { value: "compact", label: "精简 7 列" },
-                  { value: "full", label: "全量 26 列" },
+                  { value: "compact", label: "精简 11 列" },
+                  { value: "full", label: "全量 16 列" },
                 ]}
               />
 
-              <Button variant="secondary" size="sm" icon={<DownloadIcon />} onClick={handleExport}>
-                导出 Excel
-              </Button>
-
-              <IconButton
-                icon={<RefreshIcon size={15} />}
-                label="刷新列表"
-                variant="secondary"
-                size="sm"
-                onClick={loadData}
-              />
+              <Tooltip content="刷新数据">
+                <IconButton
+                  icon={<RefreshIcon size={15} />}
+                  label="刷新列表"
+                  variant="secondary"
+                  size="sm"
+                  onClick={loadData}
+                />
+              </Tooltip>
             </div>
           </div>
 
-          {/* Contextual selection bar for DataTable rows (Edit Mode only) */}
-          {editMode && selectedIssues.length > 0 && (
+          {hasActiveFilter && (
+            <div className="active-filters-bar" role="region" aria-label="当前已启用筛选条件">
+              <span className="active-filters-bar__label">当前筛选</span>
+              <div className="active-filters-bar__chips">
+                {activeChips.map((chip) => (
+                  <span key={chip.key} className="active-filter-chip">
+                    <span>{chip.label}</span>
+                    <button
+                      type="button"
+                      className="active-filter-chip__remove"
+                      aria-label={`移除筛选 ${chip.label}`}
+                      onClick={chip.onRemove}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+              <button type="button" className="active-filters-bar__clear" onClick={resetFilters}>
+                清空全部
+              </button>
+            </div>
+          )}
+
+          {batchMode && selectedRecords.length > 0 && (
             <div className="selection-bar">
               <span className="selection-bar-info">
-                已选中 <strong>{selectedIssues.length}</strong> 条问题单
-                {singleSelected ? `（${singleSelected.issue_no}）` : ""}
+                已勾选 <strong>{selectedRecords.length}</strong> 条检验记录
+                {singleSelected ? `（#${singleSelected.id} · ${singleSelected.material_category} / ${singleSelected.mpn}）` : ""}
               </span>
               <div className="selection-bar-actions">
                 {singleSelected && (
@@ -715,15 +808,15 @@ export function DashboardPage({
                     <Button
                       variant="secondary"
                       size="sm"
-                      icon={<EyeIcon />}
-                      onClick={() => setDetailIssue(singleSelected)}
+                      icon={<EyeIcon size={14} />}
+                      onClick={() => setDetailRecord(singleSelected)}
                     >
-                      查看 26 项详情
+                      查看详情
                     </Button>
                     <Button
                       variant="secondary"
                       size="sm"
-                      icon={<EditIcon />}
+                      icon={<EditIcon size={14} />}
                       onClick={() => openEdit(singleSelected)}
                     >
                       编辑
@@ -731,7 +824,7 @@ export function DashboardPage({
                     <Button
                       variant="secondary"
                       size="sm"
-                      icon={<CopyIcon />}
+                      icon={<CopyIcon size={14} />}
                       onClick={() => openDuplicate(singleSelected)}
                     >
                       复制新建
@@ -739,49 +832,38 @@ export function DashboardPage({
                   </>
                 )}
                 <Button
-                  variant="primary"
-                  size="sm"
-                  icon={<SendIcon size={14} />}
-                  onClick={() => {
-                    setPushInitialIds(selectedIssues.map((i) => i.id!).filter(Boolean));
-                    setPushInitialMode("selected");
-                    setPushOpen(true);
-                  }}
-                >
-                  推送至第三方 ({selectedIssues.length})
-                </Button>
-                <Button
                   variant="destructive"
                   size="sm"
-                  icon={<TrashIcon />}
-                  onClick={() => setDeletingIssues(selectedIssues)}
+                  icon={<TrashIcon size={14} />}
+                  onClick={() => setDeletingRecords(selectedRecords)}
                 >
-                  {selectedIssues.length === 1 ? "删除" : `批量删除 (${selectedIssues.length})`}
+                  {selectedRecords.length === 1 ? "删除" : `批量删除 (${selectedRecords.length})`}
                 </Button>
               </div>
             </div>
           )}
 
-          {/* Official AffectUI DataTable */}
           <div
-            className="table-scroll-wrap dt-host issues-dt-host"
+            className="table-scroll-wrap dt-host inspections-dt-host"
             onClick={(e) => {
               const td = (e.target as HTMLElement).closest('td[data-cell$="-0"]');
               if (!td) return;
-              const no = td.textContent?.trim();
-              const found = items.find((it) => it.issue_no === no);
-              if (found) setDetailIssue(found);
+              const tr = td.closest("tr[data-row-id]");
+              const rowId = tr?.getAttribute("data-row-id");
+              const found = items.find((it) => String(it.id) === rowId);
+              if (found) setDetailRecord(found);
             }}
           >
             {loading ? (
               <div className="table-skeleton">
-                {Array.from({ length: 6 }).map((_, idx) => (
+                {Array.from({ length: 8 }).map((_, idx) => (
                   <div key={idx} className="skeleton-row">
-                    <Skeleton width="14%" height={16} />
-                    <Skeleton width="28%" height={16} />
                     <Skeleton width="10%" height={16} />
+                    <Skeleton width="13%" height={16} />
                     <Skeleton width="12%" height={16} />
+                    <Skeleton width="22%" height={16} />
                     <Skeleton width="14%" height={16} />
+                    <Skeleton width="10%" height={16} />
                     <Skeleton width="10%" height={16} />
                   </div>
                 ))}
@@ -790,11 +872,11 @@ export function DashboardPage({
               <EmptyState
                 bare
                 tall
-                title={hasActiveFilter ? "未找到匹配的问题单" : "暂无 BS 物料异常问题单"}
+                title={hasActiveFilter ? "未找到匹配的检验记录" : "暂无来料检验记录"}
                 text={
                   hasActiveFilter
                     ? "请尝试调整筛选条件或清空搜索关键词"
-                    : "点击「新建问题单」或「导入 Excel」录入异常记录"
+                    : "点击「新建检验记录」或从右上角「Excel 导入导出」批量导入 16 列标准数据"
                 }
                 action={
                   hasActiveFilter ? (
@@ -803,7 +885,7 @@ export function DashboardPage({
                     </Button>
                   ) : (
                     <Button variant="primary" size="sm" icon={<PlusIcon />} onClick={openCreate}>
-                      新建问题单
+                      新建检验记录
                     </Button>
                   )
                 }
@@ -811,22 +893,20 @@ export function DashboardPage({
             ) : (
               <DataTable
                 key={tableKey}
-                title={
-                  editMode
-                    ? viewMode === "full"
-                      ? "问题单明细（编辑模式 · 全量 26 列 · 勾选行可批量删除或推送至第三方）"
-                      : "问题单明细（编辑模式 · 精简 7 列 · 勾选行可批量删除或推送至第三方）"
-                    : viewMode === "full"
-                      ? "问题单明细（全量 26 列）"
-                      : "问题单明细（精简 7 列）"
-                }
-                icon={<TableIcon size={15} />}
+                className="portal-data-table"
+                title="来料检验明细"
                 columns={dataColumns}
                 rows={dataRows}
                 tagTones={TAG_TONES}
                 editable={false}
-                selectable={editMode}
+                selectable={batchMode}
+                hideHeader
+                hideFooter
                 onSelectionChange={setSelectedIds}
+                onRowDoubleClick={(rowId) => {
+                  const found = items.find((it) => String(it.id) === rowId);
+                  if (found) setDetailRecord(found);
+                }}
               />
             )}
           </div>
@@ -834,8 +914,8 @@ export function DashboardPage({
           {total > 0 && (
             <div className="table-pagination">
               <span className="pagination-meta">
-                {viewMode === "full" ? "全量 26 列（可横向滚动）" : "精简 7 列"}
-                {dateFrom && dateTo ? ` · 日期：${dateFrom} ~ ${dateTo}` : ""}
+                共 <strong>{total.toLocaleString("zh-CN")}</strong> 条记录 ·{" "}
+                {viewMode === "full" ? "全量 16 列（支持横向滚动）" : "精简 11 列"} · 双击行或点击右侧图标快速操作
               </span>
               <Pagination
                 page={page}
@@ -854,10 +934,10 @@ export function DashboardPage({
       </Card>
 
       {/* Modals */}
-      <IssueFormDialog
+      <InspectionFormDialog
         open={formOpen}
         onOpenChange={setFormOpen}
-        editingIssue={editingIssue}
+        editingRecord={editingRecord}
         duplicateFrom={duplicateFrom}
         onSaved={loadData}
       />
@@ -868,49 +948,23 @@ export function DashboardPage({
         onImported={loadData}
       />
 
-      <IssueDetailDialog
-        issue={detailIssue}
-        open={Boolean(detailIssue)}
+      <InspectionDetailDialog
+        record={detailRecord}
+        open={Boolean(detailRecord)}
         onOpenChange={(v) => {
-          if (!v) setDetailIssue(null);
+          if (!v) setDetailRecord(null);
         }}
         onEdit={openEdit}
         onDuplicate={openDuplicate}
-        onPush={(it) => {
-          if (it.id) {
-            setPushInitialIds([it.id]);
-            setPushInitialMode("selected");
-            setPushOpen(true);
-          }
-        }}
-      />
-
-      <PushDataDialog
-        open={pushOpen}
-        onOpenChange={setPushOpen}
-        initialSelectedIds={pushInitialIds}
-        initialMode={pushInitialMode}
-        activeFilters={{
-          q: debouncedQ,
-          source,
-          severity,
-          impact_delivery: impact,
-          status,
-          push_status: pushStatus,
-          date_from: dateFrom,
-          date_to: dateTo,
-        }}
-        onPushed={loadData}
-        onNavigate={onNavigate}
       />
 
       <AlertDialog
-        open={deletingIssues.length > 0}
+        open={deletingRecords.length > 0}
         onOpenChange={(v) => {
-          if (!v) setDeletingIssues([]);
+          if (!v) setDeletingRecords([]);
         }}
-        title={deletingIssues.length === 1 ? "确认删除该问题单？" : `确认批量删除 ${deletingIssues.length} 条问题单？`}
-        description={`问题单 ${deletingIssues.map((i) => i.issue_no).join("、")} 删除后将无法恢复，请谨慎操作。`}
+        title={deletingRecords.length === 1 ? "确认删除该检验记录？" : `确认批量删除 ${deletingRecords.length} 条检验记录？`}
+        description={`记录 ${deletingRecords.map((i) => `#${i.id} (${i.mpn})`).join("、")} 删除后将无法恢复，请谨慎操作。`}
         confirmLabel="确认删除"
         cancelLabel="取消"
         danger

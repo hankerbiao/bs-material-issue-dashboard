@@ -1,20 +1,32 @@
 import type {
-  Issue,
-  IssueStats,
+  Inspection,
+  InspectionStats,
   OperationsUsage,
-  PushBatch,
-  PushBatchItem,
-  PushExecuteResult,
-  PushPreviewMode,
-  PushTarget,
-  PushTestResult,
-  ScadaConfig,
-  ScadaRecord,
   UsagePageKey,
   User,
 } from "@/types";
+import type {
+  CreateMaterialIssueDto,
+  MaterialIssue,
+  MaterialIssueListParams,
+  MaterialIssueStats,
+} from "@/types/material-issue";
+import type {
+  MaterialIssuePushResponse,
+  MaterialIssuePushSettings,
+  UpdateMaterialIssuePushSettings,
+} from "@/types/material-issue-push";
 
 const TOKEN_KEY = "bs_portal_token";
+const API_BASE = (import.meta.env.BASE_URL || "/").replace(/\/$/, "");
+
+function withBase(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  return `${API_BASE}${path}`;
+}
+
+const MATERIAL_ISSUE_CREATE_URL =
+  import.meta.env.VITE_MATERIAL_ISSUE_CREATE_URL?.trim() || "/api/material-issues";
 
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -40,7 +52,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers["Authorization"] = `Bearer ${token}`;
   }
 
-  const res = await fetch(path, { ...init, headers });
+  const res = await fetch(withBase(path), { ...init, headers });
   if (res.status === 401 && path !== "/api/auth/login") {
     setToken(null);
     onUnauthorized?.();
@@ -60,8 +72,19 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
-export const api = {
+export interface InspectionListParams {
+  q?: string;
+  material_category?: string;
+  inspection_result?: string;
+  defect_type?: string;
+  escalate_mrb?: string;
+  date_from?: string;
+  date_to?: string;
+  page?: number;
+  page_size?: number;
+}
 
+export const api = {
   // Auth
   login(username: string, password: string) {
     return request<{ token: string; user: User }>("/api/auth/login", {
@@ -118,32 +141,7 @@ export const api = {
     });
   },
 
-  // SCADA Auto-Collect & Settings
-  getScadaConfig() {
-    return request<ScadaConfig>("/api/settings/scada");
-  },
-  updateScadaConfig(cfg: ScadaConfig) {
-    return request<ScadaConfig>("/api/settings/scada", {
-      method: "PUT",
-      body: JSON.stringify(cfg),
-    });
-  },
-  scadaLookup(query: string) {
-    return request<ScadaRecord>(`/api/scada/lookup?query=${encodeURIComponent(query)}`);
-  },
-  scadaSamples() {
-    return request<{ mode: string; samples: ScadaRecord[] }>("/api/scada/lookup");
-  },
-  scadaPNLookup(pn: string) {
-    return request<{
-      component_pn: string;
-      original_mpn: string;
-      component_name: string;
-      component_supplier: string;
-    }>(`/api/scada/pn-lookup?pn=${encodeURIComponent(pn)}`);
-  },
-
-  // Operations & Usage Telemetry (Admin)
+  // Operations & Usage Telemetry
   getOperationsUsage(days: 7 | 30 = 30) {
     return request<OperationsUsage>(`/api/operations/usage?days=${days}`);
   },
@@ -154,167 +152,113 @@ export const api = {
     });
   },
 
-  // Issues
+  // Inspections (16 fields)
   getStats() {
-    return request<IssueStats>("/api/issues/stats");
+    return request<InspectionStats>("/api/inspections/stats");
   },
-  nextIssueNo(date?: string) {
-    const qs = date ? `?date=${encodeURIComponent(date)}` : "";
-    return request<{ issue_no: string }>(`/api/issues/next-no${qs}`);
-  },
-  listIssues(params: {
-    q?: string;
-    source?: string;
-    severity?: string;
-    impact_delivery?: string;
-    status?: string;
-    push_status?: string;
-    date_from?: string;
-    date_to?: string;
-    page?: number;
-    page_size?: number;
-  }) {
+  listInspections(params: InspectionListParams) {
     const sp = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v !== undefined && v !== "" && v !== "all") sp.set(k, String(v));
     });
     const qs = sp.toString() ? `?${sp.toString()}` : "";
-    return request<{ items: Issue[]; total: number; page: number; page_size: number }>(`/api/issues${qs}`);
+    return request<{ items: Inspection[]; total: number; page: number; page_size: number }>(`/api/inspections${qs}`);
   },
-  createIssue(issue: Issue) {
-    return request<Issue>("/api/issues", {
+  createInspection(record: Inspection) {
+    return request<Inspection>("/api/inspections", {
       method: "POST",
-      body: JSON.stringify(issue),
+      body: JSON.stringify(record),
     });
   },
-  updateIssue(id: number, issue: Issue) {
-    return request<Issue>(`/api/issues/${id}`, {
+  // Material Issues (Independent BDMI module)
+  getMaterialIssueStats() {
+    return request<MaterialIssueStats>(`${MATERIAL_ISSUE_CREATE_URL}/stats`);
+  },
+  listMaterialIssues(params: MaterialIssueListParams = {}) {
+    const sp = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== "" && v !== "all") sp.set(k, String(v));
+    });
+    const qs = sp.toString() ? `?${sp.toString()}` : "";
+    return request<{ items: MaterialIssue[]; total: number; page: number; page_size: number }>(
+      `${MATERIAL_ISSUE_CREATE_URL}${qs}`
+    );
+  },
+  getMaterialIssue(id: number) {
+    return request<MaterialIssue>(`${MATERIAL_ISSUE_CREATE_URL}/${id}`);
+  },
+  createMaterialIssue(payload: CreateMaterialIssueDto) {
+    return request<MaterialIssue>(MATERIAL_ISSUE_CREATE_URL, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  updateMaterialIssue(id: number, payload: CreateMaterialIssueDto) {
+    return request<MaterialIssue>(`${MATERIAL_ISSUE_CREATE_URL}/${id}`, {
       method: "PUT",
-      body: JSON.stringify(issue),
+      body: JSON.stringify(payload),
     });
   },
-  deleteIssue(id: number) {
-    return request<{ message: string }>(`/api/issues/${id}`, {
+  deleteMaterialIssue(id: number) {
+    return request<{ message: string }>(`${MATERIAL_ISSUE_CREATE_URL}/${id}`, {
       method: "DELETE",
     });
   },
-  getExportUrl(params: {
-    q?: string;
-    source?: string;
-    severity?: string;
-    impact_delivery?: string;
-    status?: string;
-    date_from?: string;
-    date_to?: string;
-  }) {
+  getMaterialIssuePushSettings() {
+    return request<MaterialIssuePushSettings>("/api/material-issues/push/settings");
+  },
+  updateMaterialIssuePushSettings(payload: UpdateMaterialIssuePushSettings) {
+    return request<MaterialIssuePushSettings>("/api/material-issues/push/settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  },
+  pushMaterialIssues(issueIds: number[], force = false) {
+    return request<{ jobId: string }>("/api/material-issues/push", {
+      method: "POST",
+      body: JSON.stringify({ issueIds, force }),
+    });
+  },
+  getMaterialIssuePushJob(id: string) {
+    return request<{status: string; result: MaterialIssuePushResponse}>(`/api/material-issues/push/jobs/${id}`);
+  },
+  updateInspection(id: number, record: Inspection) {
+    return request<Inspection>(`/api/inspections/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(record),
+    });
+  },
+  deleteInspection(id: number) {
+    return request<{ message: string }>(`/api/inspections/${id}`, {
+      method: "DELETE",
+    });
+  },
+  getExportUrl(params: Omit<InspectionListParams, "page" | "page_size">) {
     const sp = new URLSearchParams();
     const token = getToken();
     if (token) sp.set("token", token);
     Object.entries(params).forEach(([k, v]) => {
-      if (v && v !== "all") sp.set(k, v);
+      if (v && v !== "all") sp.set(k, String(v));
     });
-    return `/api/issues/export?${sp.toString()}`;
+    return withBase(`/api/inspections/export?${sp.toString()}`);
   },
   getTemplateUrl() {
     const token = getToken();
-    return `/api/issues/template${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+    return withBase(`/api/inspections/template${token ? `?token=${encodeURIComponent(token)}` : ""}`);
   },
-  upload8DReport(file: File, onProgress?: (p: number) => void) {
-    return uploadMultipart<{ filename: string; stored: string; size: number; url: string }>(
-      "/api/uploads/8d",
-      file,
-      onProgress
-    );
-  },
-  importIssuesExcel(file: File, onProgress?: (p: number) => void) {
+  importInspectionsExcel(file: File, onProgress?: (p: number) => void) {
     return uploadMultipart<{ imported: number; skipped: number; errors: string[] }>(
-      "/api/issues/import",
+      "/api/inspections/import",
       file,
       onProgress
     );
-  },
-
-  // Third-party Push
-  listPushTargets() {
-    return request<{ items: PushTarget[]; total: number }>("/api/push/targets");
-  },
-  createPushTarget(payload: Omit<PushTarget, "id" | "created_at" | "updated_at">) {
-    return request<PushTarget>("/api/push/targets", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-  },
-  updatePushTarget(id: number, payload: Omit<PushTarget, "id" | "created_at" | "updated_at">) {
-    return request<PushTarget>(`/api/push/targets/${id}`, {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    });
-  },
-  deletePushTarget(id: number) {
-    return request<{ message: string }>(`/api/push/targets/${id}`, {
-      method: "DELETE",
-    });
-  },
-  testPushTarget(id: number) {
-    return request<PushTestResult>(`/api/push/targets/${id}/test`, {
-      method: "POST",
-    });
-  },
-  previewPush(payload: {
-    mode: PushPreviewMode;
-    selected_ids?: number[];
-    filters?: {
-      q?: string;
-      source?: string;
-      severity?: string;
-      impact_delivery?: string;
-      status?: string;
-      push_status?: string;
-      date_from?: string;
-      date_to?: string;
-    };
-  }) {
-    return request<{ total: number; limit: number; items: Issue[] }>("/api/push/preview", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-  },
-  executePush(payload: {
-    target_id: number;
-    issue_ids: number[];
-    selected_fields: string[];
-    mode?: "manual" | "retry";
-  }) {
-    return request<PushExecuteResult>("/api/push/execute", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-  },
-  listPushLogs(params: { page?: number; page_size?: number; target_id?: string; mode?: string } = {}) {
-    const sp = new URLSearchParams();
-    Object.entries(params).forEach(([k, v]) => {
-      if (v !== undefined && v !== "" && v !== "all") sp.set(k, String(v));
-    });
-    const qs = sp.toString() ? `?${sp.toString()}` : "";
-    return request<{ items: PushBatch[]; total: number; page: number; page_size: number }>(`/api/push/logs${qs}`);
-  },
-  getPushLog(id: number) {
-    return request<PushBatch>(`/api/push/logs/${id}`);
-  },
-  retryPushLog(id: number) {
-    return request<PushExecuteResult>(`/api/push/logs/${id}/retry`, {
-      method: "POST",
-    });
-  },
-  listIssuePushHistory(issueId: number) {
-    return request<{ items: PushBatchItem[] }>(`/api/issues/${issueId}/push-history`);
   },
 };
 
 function uploadMultipart<T>(url: string, file: File, onProgress?: (p: number) => void): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", url);
+    xhr.open("POST", withBase(url));
     const token = getToken();
     if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
     xhr.upload.onprogress = (e) => {

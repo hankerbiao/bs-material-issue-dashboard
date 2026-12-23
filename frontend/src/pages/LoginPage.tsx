@@ -85,7 +85,7 @@ export function LoginPage({ theme, onToggleTheme, onSuccess }: LoginPageProps) {
       <div className="login-topbar">
         <div className="login-brand-mini">
           <BrandLogo size={34} />
-          <span className="brand-title">BS 物料质量问题单看板</span>
+          <span className="brand-title">质量数据工作台</span>
           <Badge tone="info" size="sm">{APP_VERSION}</Badge>
         </div>
         <IconButton
@@ -105,22 +105,22 @@ export function LoginPage({ theme, onToggleTheme, onSuccess }: LoginPageProps) {
         <section className="login-hero anim-fade-up">
           <div className="hero-pill">
             <Badge tone="success" live size="md">
-              IQC · 产测 · DOA · 供应商协同
+              IQC 来料检验 · MRB 协同 · BDMI 问题单
             </Badge>
           </div>
           <h1 className="hero-title">
-            BS 物料异常
+            质量检验与问题协同
             <br />
-            录入与追踪工作台
+            一体化数据工作台
           </h1>
           <p className="hero-desc">
-            26 项标准质量字段统一录入，支持 SCADA 自动采集、BDMI 自动编号与全量导出。
+            严格遵循 16 项标准来料检验字段规范，支持 Excel 批量导入导出、MRB 处置追踪与物料问题单快速创建。
           </p>
 
           <div className="hero-tags">
-            <Badge tone="info" size="md" dot>SCADA 自动采集</Badge>
-            <Badge tone="info" size="md" dot>BDMI 自动编号</Badge>
-            <Badge tone="info" size="md" dot>Excel 导出</Badge>
+            <Badge tone="info" size="md" dot>16 项标准字段</Badge>
+            <Badge tone="info" size="md" dot>MRB 闭环追踪</Badge>
+            <Badge tone="info" size="md" dot>BDMI 问题单创建</Badge>
           </div>
         </section>
 
